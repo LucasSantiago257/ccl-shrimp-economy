@@ -46,13 +46,33 @@ function cell(row: SnapshotRecord, key: string) {
   const value = row[key]; if (value == null) return '—';
   if (key === 'occurred_at') return timestamp(String(value));
   if (key === 'due_date') return date(String(value));
-  if (['quantity', 'quantity_delta', 'input_kg', 'output_kg'].includes(key)) return kg(value);
+  if (['quantity', 'quantity_delta', 'input_kg', 'output_kg', 'sold_kg', 'remaining_kg'].includes(key)) return kg(value);
   if (key === 'transferred_cost') return money(value);
   if ((key === 'type' || key === 'kind') && value === 'PROCESS') return 'Beneficiamento';
   if (['cash_amount', 'total_cost', 'unit_cost', 'original_amount', 'gross_total', 'discount_amount', 'total', 'cost_total', 'unit_price', 'value_delta', 'amount', 'paid', 'outstanding'].includes(key)) return money(value);
   const names: Record<string, string> = { RECEIVABLE: 'A receber', PAYABLE: 'A pagar', IN: 'Recebimento', OUT: 'Pagamento', CASH: 'Dinheiro', PIX: 'Pix', CARD: 'Cartão', TRANSFER: 'Transferência', SALE: 'Venda', PURCHASE: 'Compra', LOSS: 'Perda', OPENING:'Saldo inicial' };
   return names[String(value)] || String(value);
 }
+export function ClosingLots({ rows }: { rows: SnapshotRecord[] }) {
+  const list = useArrayPage(rows);
+  if (!rows.length) return <p className="subtle">Nenhum lote movimentado ou com saldo no período.</p>;
+  const table = (items: SnapshotRecord[]) => <div className="table-wrap"><table>
+    <thead><tr><th>Produto</th><th>Lote</th><th>Vendido no período</th><th>Saldo final</th></tr></thead>
+    <tbody>{items.map(row => <tr key={row.lot_id}>
+      <td>{row.product_name}</td>
+      <td>{row.lot_origin === 'PURCHASE' ? 'Entrega #' + row.lot_document
+        : row.lot_origin === 'PROCESS' ? 'Beneficiamento #' + row.lot_document
+        : row.lot_origin === 'OPENING' ? 'Saldo inicial' : 'Saldo anterior'}
+        {row.received_at && <small>{date(String(row.received_at))}</small>}
+      </td>
+      <td>{cell(row, 'sold_kg')}</td><td>{cell(row, 'remaining_kg')}</td>
+    </tr>)}</tbody>
+  </table></div>;
+  return <><div className="screen-only">{table(list.items)}
+    <Pager label="Lotes do fechamento" data={list.data} changePage={list.setPage} />
+  </div><div className="print-only">{table(rows)}</div></>;
+}
+
 function SnapshotView({ id }: { id: number }) {
   const result = useResource<ClosingDetail>(`/api/v1/closings/${id}`, 0);
   if (!result.data) return <Status loading={result.loading} error={result.error} />;
@@ -60,6 +80,9 @@ function SnapshotView({ id }: { id: number }) {
   return <div className="snapshot-content"><div className="snapshot-metadata"><span className="badge green">Snapshot preservado · integridade conferida</span><h3>{date(c.date_from)} a {date(c.date_to)}</h3><p>Fechado em {timestamp(c.closed_at)} por <strong>{c.closed_by}</strong> · {c.timezone}</p>{c.note && <p>{c.note}</p>}<label>SHA-256<code>{c.snapshot_sha256}</code></label><a className="button secondary" href={`/api/v1/closings/${id}/snapshot`}>Baixar snapshot completo em CSV</a><p className="subtle">Os dados abaixo foram salvos no fechamento e não são recalculados a partir dos cadastros atuais. Para extrair um mês ou ano em um arquivo leve, use Exportar resumo CSV na tela Fechamento.</p></div>
     <h3 className="section-title">Totais preservados</h3><div className="table-wrap"><table className="report-table"><thead><tr><th>Indicador</th><th>Valor</th></tr></thead><tbody>{Object.entries(metricNames).filter(([key]) => snapshot.report.metrics[key] !== undefined).map(([key, label]) => <tr key={key}><td>{label}</td><td>{key.endsWith('_kg') ? kg(snapshot.report.metrics[key]) : money(snapshot.report.metrics[key])}</td></tr>)}</tbody></table></div>
     <h3 className="section-title">Estoque preservado</h3><StockPositionTable rows={snapshot.report.stock} label="Estoque do snapshot" />
+    <h3 className="section-title">Estoque por lote</h3>
+    {snapshot.records.stock_lots ? <ClosingLots rows={snapshot.records.stock_lots} />
+      : <p className="subtle">Este snapshot foi salvo antes da inclusão do detalhamento por lote. Consulte o mesmo período na tela Fechamento.</p>}
     <div className="snapshot-sections">{sections.map(([key, title, fields]) => <details key={key}><summary>{title}<span>{(snapshot.records[key] || []).length} registros</span></summary><SnapshotRecords title={title} rows={snapshot.records[key] || []} fields={fields} /></details>)}</div>
   </div>;
 }

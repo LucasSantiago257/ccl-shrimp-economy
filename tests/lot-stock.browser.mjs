@@ -44,11 +44,16 @@ try {
     {productId:source,lotId:fresh.id,quantity:'5',unitPrice:'43'}];
   const {id:sale}=await post('sales',{...payment,partyId:customer,items:lines});
   assert.deepEqual((await lots()).map(l=>Number(l.quantity)),[995]);
+  const closingLots=async () => (await get('/api/v1/reports/lots?from='+day+'&to='+day))
+    .filter(lot=>lot.product_name===sourceName);
+  const lotTotals=rows=>rows.map(lot=>[Number(lot.sold_kg),Number(lot.remaining_kg)]);
+  assert.deepEqual(lotTotals(await closingLots()),[[20,0],[5,995]]);
   const items=await get('/api/v1/sales/'+sale+'/items');
   assert.deepEqual(items.map(i=>Number(i.cost_total)),[600,160]);
   const reason={reason:'Conferência do lote no teste'};
   await post('corrections/SALE/'+sale,reason);
   assert.deepEqual((await lots()).map(l=>Number(l.quantity)),[20,1000]);
+  assert.deepEqual(lotTotals(await closingLots()),[[0,20],[0,1000]]);
   const {id:batch}=await post('processing',{sourceProductId:source,targetProductId:target,lotId:old.id,inputKg:'20',outputKg:'12'});
   const [fillet]=await get('/api/v1/stock/lots?productId='+target);
   assert.equal(Number(fillet.stock_value),600);

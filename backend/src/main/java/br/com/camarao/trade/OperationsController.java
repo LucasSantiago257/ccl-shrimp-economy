@@ -46,5 +46,6 @@ public class OperationsController {
     @PostMapping("/stock/losses") public Mono<Map<String,Long>> loss(@RequestHeader("Idempotency-Key") String key,@Valid @RequestBody StockOperations.Loss loss,Principal actor) {
         return stock.loss(key,loss,actor.getName());
     }
+    @GetMapping("/reports/lots") public Flux<Map<String,Object>> reportLots(@RequestParam LocalDate from,@RequestParam LocalDate to) { return reports.lots(from,to); }
     @GetMapping("/reports/result") public Mono<Map<String,Object>> report(@RequestParam LocalDate from,@RequestParam LocalDate to) { return reports.report(from,to); }
 }

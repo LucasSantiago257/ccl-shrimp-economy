@@ -78,7 +78,11 @@ public class ClosingService {
             if(entry.getValue().contains(":from")) params.put("from",Rules.start(period.from()));
             if(entry.getValue().contains(":to")) params.put("to",Rules.start(period.to().plusDays(1)));
             return sql.all(entry.getValue(),params).collectList().doOnNext(rows -> result.put(entry.getKey(),rows));
-        }).then(Mono.just(result));
+        }).then(reports.lots(period.from(),period.to()).collectList())
+            .map(lots -> {
+                result.put("stock_lots",lots);
+                return result;
+            });
     }
     public Mono<PageResult> list(PageQuery page) {
         return sql.page("SELECT id,date_from,date_to,timezone,closed_at,closed_by,note,schema_version,snapshot_sha256 FROM period_closures WHERE closed_by LIKE :q ESCAPE '!' OR note LIKE :q ESCAPE '!' OR CAST(id AS CHAR) LIKE :q ESCAPE '!' OR CAST(date_from AS CHAR) LIKE :q ESCAPE '!' OR CAST(date_to AS CHAR) LIKE :q ESCAPE '!'",

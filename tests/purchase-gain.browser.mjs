@@ -47,6 +47,8 @@ try {
   await dialog.getByLabel('Quantidade (caixas)').fill('2');
   await dialog.getByLabel('Ganho (kg por caixa)').fill('2');
   await dialog.getByLabel('Custo / kg (R$)', { exact: true }).fill('30');
+  await dialog.getByLabel('Desconto (R$)', { exact: true }).fill('50');
+  await dialog.getByLabel('Frete (R$)', { exact: true }).fill('20');
   await dialog.getByLabel('Condição de pagamento').selectOption('none');
   await dialog.getByText('Ganho total de', { exact: false }).waitFor();
   const saved = page.waitForResponse(r => r.url().endsWith('/api/v1/purchases') && r.request().method() === 'POST');
@@ -63,7 +65,12 @@ try {
   assert.equal(Number(boxed.gain_kg), 4);
   assert.equal(Number(boxed.total), 900);
   assert.equal(Number((await lot(boxedId)).quantity), 34);
-  assert.equal(Number((await lot(boxedId)).stock_value), 900);
+  assert.equal(Number((await lot(boxedId)).stock_value), 870);
+  const boxedEdit = (await get('/api/v1/purchases/' + boxedId + '/edit')).document;
+  assert.equal(Number(boxedEdit.discount_amount), 50);
+  assert.equal(Number(boxedEdit.freight_amount), 20);
+  const accounts = await get('/api/v1/titles?nature=PAYABLE&openOnly=true&q=' + boxedId);
+  assert.equal(Number(accounts.items.find(row => row.purchase_id === boxedId).outstanding), 870);
 
   const line = { productId, quantity: '20', unitPrice: '30', gainPerBoxKg: '1', gainBoxWeightKg: '15' };
   const trade = { items: [line], paidAmount: '0', payInFull: false, method: 'PIX', dueDate: date };
@@ -79,7 +86,7 @@ try {
   assert.equal(await lot(kilosId), undefined);
   assert.equal(Number((await lot(updated)).quantity), 22.667);
   let { metrics } = await report();
-  assert.equal(Number(metrics.purchases) - Number(initial.purchases), 1500);
+  assert.equal(Number(metrics.purchases) - Number(initial.purchases), 1470);
   assert.equal(Number(metrics.purchased_kg) - Number(initial.purchased_kg), 50);
   await post('corrections/PURCHASE/' + boxedId, { reason: 'Verificar estorno do ganho' });
   assert.equal(await lot(boxedId), undefined);
@@ -89,6 +96,18 @@ try {
   assert.equal(Number((await dashboard()).series[0].purchased_kg), Number(metrics.purchased_kg));
   await post('purchases', { ...trade, items: [{ ...line, gainBoxWeightKg: undefined }] }, 422);
   assert.equal(Number((await lot(updated)).quantity), 22.667);
+  const second = await post('products', { name: productName + ' dois', suggestedPrice: '50', minimumStock: '0', active: true });
+  const { id: split } = await post('purchases', { ...trade, discountAmount: '1.01', freightAmount: '1.00', items: [
+    { productId, quantity: '2', unitPrice: '30' },
+    { productId: second.id, quantity: '3', unitPrice: '30' },
+  ] });
+  assert.deepEqual((await items(split)).map(item => Number(item.acquisition_cost)), [60, 89.99]);
+  const { id: free } = await post('purchases', { ...trade, discountAmount: '600', items: [line] });
+  assert.equal(Number((await lot(free)).stock_value), 0);
+  assert.equal(Number((await lot(free)).quantity), 21.333);
+  await post('purchases', { ...trade, discountAmount: '601', freightAmount: '30' }, 422);
+
+  console.log('Desconto, frete, rateio de centavos e custo zero validados.');
   console.log('Ganho por caixa em compras por caixa e por quilo, financeiro, estoque, edição e estorno validados.');
 } finally {
   await browser.close();

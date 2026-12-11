@@ -55,7 +55,12 @@ public class TradeService {
         @NotNull @DecimalMin("0") @Digits(integer=12,fraction=2) BigDecimal paidAmount,
         @NotBlank @Pattern(regexp="CASH|PIX|TRANSFER|CARD") String method,@NotNull LocalDate dueDate,Boolean payInFull,
         @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
-        @DecimalMin("0") @Digits(integer=12,fraction=2) BigDecimal discountAmount) {}
+        @DecimalMin("0") @Digits(integer=12,fraction=2) BigDecimal discountAmount,
+        @JsonInclude(JsonInclude.Include.NON_NULL) @DecimalMin("0") @Digits(integer=12,fraction=2) BigDecimal freightAmount) {
+        public Trade(Long partyId,List<Item> items,BigDecimal paidAmount,String method,LocalDate dueDate,Boolean payInFull,BigDecimal discountAmount) {
+            this(partyId,items,paidAmount,method,dueDate,payInFull,discountAmount,null);
+        }
+    }
     private final Sql sql;
     private final StockService stock;
     private final FinanceService finance;
@@ -80,20 +85,27 @@ public class TradeService {
         Rules.require(trade.items().stream().allMatch(i -> i.total().signum()>0),"Cada item precisa totalizar ao menos um centavo.");
         BigDecimal gross=trade.items().stream().map(Item::total).reduce(BigDecimal.ZERO,BigDecimal::add);
         var amounts=SaleAmounts.calculate(gross,trade.discountAmount());
-        Rules.require(sale || amounts.discount().signum()==0,"Desconto por documento está disponível apenas para vendas.");
-        BigDecimal total=amounts.net();
-        Rules.require(gross.precision()-gross.scale()<=12,"Total da operação acima do limite permitido.");
+        BigDecimal freight=trade.freightAmount()==null ? BigDecimal.ZERO : trade.freightAmount();
+        Rules.require(freight.signum()>=0 && freight.scale()<=2,"Informe o frete em reais e centavos.");
+        Rules.require(!sale || freight.signum()==0,"O frete está disponível apenas em compras.");
+        BigDecimal total=amounts.net().add(freight);
+        Rules.require(gross.precision()-gross.scale()<=12 && total.precision()-total.scale()<=12,"Total da operação acima do limite permitido.");
+        var orderedItems=trade.items().stream().sorted(Comparator.comparingLong(Item::productId)).toList();
+        var purchaseCosts=sale ? Map.<Long,BigDecimal>of() : allocatePurchaseCost(orderedItems,gross,total);
         BigDecimal paidAmount=Boolean.TRUE.equals(trade.payInFull()) ? total : trade.paidAmount();
         Rules.require(paidAmount.compareTo(total)<=0,"O pagamento excede o total da operação.");
         return idempotency.run(key,sale?"SALE":"PURCHASE",trade,actor,() -> periods.requireOpenDay().flatMap(now -> {
             String table=sale?"sales":"purchases",party=sale?"customer_id":"supplier_id";
-            String cost=sale?",cost_total,gross_total,discount_amount":"",costValue=sale?",0,:gross,:discount":"";
+            String cost=sale?",cost_total,gross_total,discount_amount":",discount_amount,freight_amount";
+            String costValue=sale?",0,:gross,:discount":",:discount,:freight";
             var params=new HashMap<String,Object>(Map.of("total",total,"at",now,"actor",actor));
             params.put("party",trade.partyId());
-            if(sale) { params.put("gross",gross); params.put("discount",amounts.discount()); }
+            params.put("discount",amounts.discount());
+            if(sale) params.put("gross",gross);
+            else params.put("freight",freight);
             Mono<Void> partner=trade.partyId()==null ? Mono.empty() : catalog.requireActivePartner(sale,trade.partyId());
             return partner.then(sql.insert("INSERT INTO "+table+"("+party+",total,occurred_at,created_by"+cost+") VALUES(:party,:total,:at,:actor"+costValue+")",params))
-                .flatMap(id -> Flux.fromIterable(trade.items().stream().sorted(Comparator.comparingLong(Item::productId)).toList())
+                .flatMap(id -> Flux.fromIterable(orderedItems)
                     .concatMap(item -> {
                         if(sale) return stock.consume(item.productId(),item.quantity(),item.lotId()).flatMap(consumption ->
                             sql.insert("INSERT INTO sale_items(sale_id,product_id,quantity,unit_price,total,cost_unit,cost_total) VALUES(:doc,:product,:quantity,:price,:total,:unitCost,:cost)",
@@ -104,10 +116,11 @@ public class TradeService {
                         BigDecimal quantityReceived=item.quantity().add(gain);
                         BigDecimal gainPerBox=item.gainPerBoxKg()==null?BigDecimal.ZERO:item.gainPerBoxKg();
                         BigDecimal gainWeight=gainPerBox.signum()==0?BigDecimal.ZERO:item.gainReferenceWeight();
-                        return stock.receive(item.productId(),quantityReceived,item.total())
+                        BigDecimal acquisitionCost=purchaseCosts.get(item.productId());
+                        return stock.receive(item.productId(),quantityReceived,acquisitionCost)
                             .then(sql.insert("INSERT INTO purchase_items(purchase_id,product_id,quantity,unit_price,total,gain_per_box_kg,gain_box_weight_kg,gain_kg) VALUES(:doc,:product,:quantity,:price,:total,:gainPerBox,NULLIF(:gainWeight,0),:gain)",
                                 Map.of("doc",id,"product",item.productId(),"quantity",item.quantity(),"price",item.unitPrice(),"total",item.total(),"gainPerBox",gainPerBox,"gainWeight",gainWeight,"gain",gain)))
-                            .flatMap(itemId -> saveBoxes("purchase_items",itemId,item).then(stock.createLot(item.productId(),"PURCHASE",id,now,item.suggestedPrice()).flatMap(lot -> stock.movement(item.productId(),"PURCHASE",quantityReceived,item.total(),itemId,lot,now,actor))))
+                            .flatMap(itemId -> saveBoxes("purchase_items",itemId,item).then(stock.createLot(item.productId(),"PURCHASE",id,now,item.suggestedPrice()).flatMap(lot -> stock.movement(item.productId(),"PURCHASE",quantityReceived,acquisitionCost,itemId,lot,now,actor))))
                             .thenReturn(BigDecimal.ZERO);
                     }).reduce(BigDecimal.ZERO,BigDecimal::add)
                     .flatMap(costTotal -> sale ? sql.update("UPDATE sales SET cost_total=:cost WHERE id=:id",Map.of("cost",costTotal,"id",id)).thenReturn(id) : Mono.just(id))
@@ -115,6 +128,20 @@ public class TradeService {
                     .flatMap(title -> paidAmount.signum()==0 ? Mono.just(id) : finance.settle(List.of(new FinanceService.Allocation(title,paidAmount)),trade.method(),now,actor).thenReturn(id)));
         }));
     }
+    private Map<Long,BigDecimal> allocatePurchaseCost(List<Item> items,BigDecimal subtotal,BigDecimal total) {
+        var result=new HashMap<Long,BigDecimal>();
+        BigDecimal runningSubtotal=BigDecimal.ZERO;
+        BigDecimal allocated=BigDecimal.ZERO;
+        for(Item item : items) {
+            runningSubtotal=runningSubtotal.add(item.total());
+            // Rounding the cumulative shares keeps their sum equal to the document total.
+            BigDecimal cumulative=total.multiply(runningSubtotal).divide(subtotal,2,RoundingMode.HALF_UP);
+            result.put(item.productId(),cumulative.subtract(allocated));
+            allocated=cumulative;
+        }
+        return result;
+    }
+
     private Mono<Void> saveBoxes(String table,long id,Item item) {
         if(item.boxCount()==null)return Mono.empty();
         return sql.update("UPDATE "+table+" SET box_count=:count,box_weight_kg=:weight WHERE id=:id",
@@ -131,7 +158,7 @@ public class TradeService {
         if(from!=null) Rules.require(!from.isAfter(to) && java.time.temporal.ChronoUnit.DAYS.between(from,to)<=3660,"Informe um período válido de até dez anos.");
         String table=sale?"sales":"purchases",partyTable=sale?"customers":"suppliers",party=sale?"customer_id":"supplier_id",doc=sale?"sale_id":"purchase_id";
         String base="SELECT d.*,c.id AS correction_id,r.source_id AS replacement_id,c.occurred_at AS cancelled_at,COALESCE(p.name,'Fornecedor não informado') AS party_name,(SELECT SUM(i.quantity) FROM "+(sale?"sale_items":"purchase_items")+" i WHERE i."+doc+"=d.id) AS quantity "
-            +(sale?"":",(SELECT COALESCE(SUM(i.gain_kg),0) FROM purchase_items i WHERE i.purchase_id=d.id) AS gain_kg ")
+            +(sale?"":",d.total+d.discount_amount-d.freight_amount AS gross_total,(SELECT COALESCE(SUM(i.gain_kg),0) FROM purchase_items i WHERE i.purchase_id=d.id) AS gain_kg ")
             +"FROM "+table+" d LEFT JOIN corrections c ON c.kind='"+(sale?"SALE":"PURCHASE")+"' AND c.source_id=d.id LEFT JOIN correction_replacements r ON r.correction_id=c.id LEFT JOIN "+partyTable+" p ON p.id=d."+party+" WHERE (COALESCE(p.name,'Fornecedor não informado') LIKE :q ESCAPE '!' OR CAST(d.id AS CHAR) LIKE :q ESCAPE '!')";
         var params=new HashMap<String,Object>();
         params.put("q",page.like());
@@ -142,13 +169,12 @@ public class TradeService {
             window=" AND d.occurred_at>=:from AND d.occurred_at<:to";
         }
         return sql.page(base+window,"d.id DESC",params,page).flatMap(result -> {
-            String gross=sale ? "gross_total" : "total";
-            String discount=sale ? "discount_amount" : "0";
+            String freight=sale ? "0" : "freight_amount";
             String gain=sale ? "0" : "gain_kg";
-            String events="SELECT total,quantity,"+gain+" AS gain_kg,"+gross+" AS gross_total,"+discount+" AS discount_amount,occurred_at AS event_at,0 AS reversal FROM ("+base+") originals "
-                +"UNION ALL SELECT -total,-quantity,-"+gain+",-"+gross+",-("+discount+"),cancelled_at,1 FROM ("+base+") cancelled WHERE correction_id IS NOT NULL";
+            String events="SELECT total,quantity,"+gain+" AS gain_kg,gross_total,discount_amount,"+freight+" AS freight_amount,occurred_at AS event_at,0 AS reversal FROM ("+base+") originals "
+                +"UNION ALL SELECT -total,-quantity,-"+gain+",-gross_total,-discount_amount,-"+freight+",cancelled_at,1 FROM ("+base+") cancelled WHERE correction_id IS NOT NULL";
             String filter=from==null ? "" : " WHERE event_at>=:from AND event_at<:to";
-            return sql.one("SELECT COALESCE(SUM(total),0) AS total,COALESCE(SUM(quantity),0) AS quantity,COALESCE(SUM(gain_kg),0) AS gain_kg,COALESCE(SUM(gross_total),0) AS gross_total,COALESCE(SUM(discount_amount),0) AS discount_amount,"
+            return sql.one("SELECT COALESCE(SUM(total),0) AS total,COALESCE(SUM(quantity),0) AS quantity,COALESCE(SUM(gain_kg),0) AS gain_kg,COALESCE(SUM(gross_total),0) AS gross_total,COALESCE(SUM(discount_amount),0) AS discount_amount,COALESCE(SUM(freight_amount),0) AS freight_amount,"
                 +"COALESCE(SUM(IF(reversal=0,total,0)),0) AS registered_total,COALESCE(SUM(IF(reversal=1,-total,0)),0) AS reversed_total,COALESCE(SUM(IF(reversal=1,-quantity,0)),0) AS reversed_quantity FROM ("+events+") events"+filter,params)
                 .map(summary -> new PageResult(result.items(),result.page(),result.size(),result.total(),result.totalPages(),result.hasNext(),result.hasPrevious(),summary));
         });
@@ -184,6 +210,6 @@ public class TradeService {
     }
 
     public Flux<Map<String,Object>> items(boolean sale,long id) {
-        return sql.all("SELECT i.*,p.name AS product_name,l.origin AS lot_origin,l.origin_id AS delivery_id,l.id AS lot_id,COALESCE(l.suggested_price,p.suggested_price) AS suggested_price,p.box_weight_kg AS default_box_weight FROM "+(sale?"sale_items":"purchase_items")+" i JOIN products p ON p.id=i.product_id LEFT JOIN stock_movements m ON m."+(sale?"sale_item_id":"purchase_item_id")+"=i.id LEFT JOIN stock_lots previous ON m.lot_id IS NULL AND previous.product_id=i.product_id AND previous.origin='PREVIOUS' AND previous.origin_id=0 LEFT JOIN stock_lots l ON l.id=COALESCE(m.lot_id,previous.id) WHERE i."+(sale?"sale_id":"purchase_id")+"=:id ORDER BY i.id",Map.of("id",id));
+        return sql.all("SELECT i.*,p.name AS product_name,l.origin AS lot_origin,l.origin_id AS delivery_id,l.id AS lot_id,COALESCE(l.suggested_price,p.suggested_price) AS suggested_price,p.box_weight_kg AS default_box_weight"+(sale?"":",COALESCE(m.value_delta,i.total) AS acquisition_cost")+" FROM "+(sale?"sale_items":"purchase_items")+" i JOIN products p ON p.id=i.product_id LEFT JOIN stock_movements m ON m."+(sale?"sale_item_id":"purchase_item_id")+"=i.id LEFT JOIN stock_lots previous ON m.lot_id IS NULL AND previous.product_id=i.product_id AND previous.origin='PREVIOUS' AND previous.origin_id=0 LEFT JOIN stock_lots l ON l.id=COALESCE(m.lot_id,previous.id) WHERE i."+(sale?"sale_id":"purchase_id")+"=:id ORDER BY i.id",Map.of("id",id));
     }
 }

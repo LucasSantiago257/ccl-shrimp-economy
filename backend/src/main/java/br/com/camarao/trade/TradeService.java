@@ -8,6 +8,8 @@ import br.com.camarao.stock.StockService;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import java.math.BigDecimal;
+import java.math.RoundingMode;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import java.time.LocalDate;
 import java.util.*;
 import org.springframework.stereotype.Service;
@@ -23,13 +25,29 @@ public class TradeService {
         @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
         @DecimalMin("0.001") @Digits(integer=10,fraction=3) BigDecimal boxCount,
         @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
-        @DecimalMin("0.001") @Digits(integer=6,fraction=3) BigDecimal boxWeightKg, @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) @Positive Long lotId, @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) @DecimalMin("0.000001") @Digits(integer=12,fraction=6) BigDecimal suggestedPrice) {
-        public Item(long p,BigDecimal q,BigDecimal u,BigDecimal b,BigDecimal w){this(p,q,u,b,w,null,null);}
+        @DecimalMin("0.001") @Digits(integer=6,fraction=3) BigDecimal boxWeightKg, @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) @Positive Long lotId, @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) @DecimalMin("0.000001") @Digits(integer=12,fraction=6) BigDecimal suggestedPrice,
+        @JsonInclude(JsonInclude.Include.NON_NULL) @DecimalMin("0") @Digits(integer=6,fraction=3) BigDecimal gainPerBoxKg,
+        @JsonInclude(JsonInclude.Include.NON_NULL) @DecimalMin("0.001") @Digits(integer=6,fraction=3) BigDecimal gainBoxWeightKg) {
+        public Item(long p,BigDecimal q,BigDecimal u,BigDecimal b,BigDecimal w){this(p,q,u,b,w,null,null,null,null);}
         public Item(long productId,BigDecimal quantity,BigDecimal unitPrice){this(productId,quantity,unitPrice,null,null);}
         public void validateBoxes() {
             Rules.require((boxCount==null)==(boxWeightKg==null),"Informe a quantidade de caixas e o peso de cada caixa juntos.");
             if(boxCount!=null) Rules.require(boxCount.signum()>0 && boxWeightKg.signum()>0 && quantity.compareTo(boxCount.multiply(boxWeightKg))==0,
                 "Os quilos devem corresponder à quantidade de caixas multiplicada pelo peso de cada caixa, sem arredondamento.");
+        }
+        private BigDecimal gainReferenceWeight() {
+            return boxWeightKg==null ? gainBoxWeightKg : boxWeightKg;
+        }
+        private BigDecimal gainKg() {
+            if(gainPerBoxKg==null || gainPerBoxKg.signum()==0) return BigDecimal.ZERO;
+            BigDecimal reference=gainReferenceWeight();
+            Rules.require(gainPerBoxKg.signum()>0 && reference!=null && reference.signum()>0,
+                "Informe o peso de referência da caixa para calcular o ganho.");
+            Rules.require(boxWeightKg==null || gainBoxWeightKg==null || boxWeightKg.compareTo(gainBoxWeightKg)==0,
+                "Use o mesmo peso da caixa comprada como referência do ganho.");
+            BigDecimal gain=quantity.multiply(gainPerBoxKg).divide(reference,3,RoundingMode.HALF_UP);
+            Rules.require(quantity.add(gain).compareTo(new BigDecimal("9999999999.999"))<=0,"O peso recebido com ganho excede o limite permitido.");
+            return gain;
         }
         public BigDecimal total() { return Rules.money(quantity.multiply(unitPrice)); }
     }
@@ -52,6 +70,8 @@ public class TradeService {
         trade.items().forEach(Item::validateBoxes);
         Rules.require(!sale || trade.partyId()!=null,"Informe o cliente da venda.");
         if (sale) {
+            Rules.require(trade.items().stream().allMatch(i -> i.gainPerBoxKg()==null && i.gainBoxWeightKg()==null),
+                "O ganho por caixa está disponível apenas em compras.");
             var byProduct=trade.items().stream().collect(java.util.stream.Collectors.groupingBy(Item::productId));
             Rules.require(byProduct.values().stream().noneMatch(group -> group.size()>1 && group.stream().anyMatch(i -> i.lotId()==null)),
                 "Selecione o lote em cada linha do mesmo produto.");
@@ -80,10 +100,14 @@ public class TradeService {
                                 Map.of("doc",id,"product",item.productId(),"quantity",item.quantity(),"price",item.unitPrice(),"total",item.total(),"unitCost",consumption.unitCost(),"cost",consumption.totalCost()))
                                 .flatMap(itemId -> saveBoxes("sale_items",itemId,item).then(stock.movement(item.productId(),"SALE",item.quantity().negate(),consumption.totalCost().negate(),itemId,consumption.lotId(),now,actor)))
                                 .thenReturn(consumption.totalCost()));
-                        return stock.receive(item.productId(),item.quantity(),item.total())
-                            .then(sql.insert("INSERT INTO purchase_items(purchase_id,product_id,quantity,unit_price,total) VALUES(:doc,:product,:quantity,:price,:total)",
-                                Map.of("doc",id,"product",item.productId(),"quantity",item.quantity(),"price",item.unitPrice(),"total",item.total())))
-                            .flatMap(itemId -> saveBoxes("purchase_items",itemId,item).then(stock.createLot(item.productId(),"PURCHASE",id,now,item.suggestedPrice()).flatMap(lot -> stock.movement(item.productId(),"PURCHASE",item.quantity(),item.total(),itemId,lot,now,actor))))
+                        BigDecimal gain=item.gainKg();
+                        BigDecimal quantityReceived=item.quantity().add(gain);
+                        BigDecimal gainPerBox=item.gainPerBoxKg()==null?BigDecimal.ZERO:item.gainPerBoxKg();
+                        BigDecimal gainWeight=gainPerBox.signum()==0?BigDecimal.ZERO:item.gainReferenceWeight();
+                        return stock.receive(item.productId(),quantityReceived,item.total())
+                            .then(sql.insert("INSERT INTO purchase_items(purchase_id,product_id,quantity,unit_price,total,gain_per_box_kg,gain_box_weight_kg,gain_kg) VALUES(:doc,:product,:quantity,:price,:total,:gainPerBox,NULLIF(:gainWeight,0),:gain)",
+                                Map.of("doc",id,"product",item.productId(),"quantity",item.quantity(),"price",item.unitPrice(),"total",item.total(),"gainPerBox",gainPerBox,"gainWeight",gainWeight,"gain",gain)))
+                            .flatMap(itemId -> saveBoxes("purchase_items",itemId,item).then(stock.createLot(item.productId(),"PURCHASE",id,now,item.suggestedPrice()).flatMap(lot -> stock.movement(item.productId(),"PURCHASE",quantityReceived,item.total(),itemId,lot,now,actor))))
                             .thenReturn(BigDecimal.ZERO);
                     }).reduce(BigDecimal.ZERO,BigDecimal::add)
                     .flatMap(costTotal -> sale ? sql.update("UPDATE sales SET cost_total=:cost WHERE id=:id",Map.of("cost",costTotal,"id",id)).thenReturn(id) : Mono.just(id))
@@ -107,6 +131,7 @@ public class TradeService {
         if(from!=null) Rules.require(!from.isAfter(to) && java.time.temporal.ChronoUnit.DAYS.between(from,to)<=3660,"Informe um período válido de até dez anos.");
         String table=sale?"sales":"purchases",partyTable=sale?"customers":"suppliers",party=sale?"customer_id":"supplier_id",doc=sale?"sale_id":"purchase_id";
         String base="SELECT d.*,c.id AS correction_id,r.source_id AS replacement_id,c.occurred_at AS cancelled_at,COALESCE(p.name,'Fornecedor não informado') AS party_name,(SELECT SUM(i.quantity) FROM "+(sale?"sale_items":"purchase_items")+" i WHERE i."+doc+"=d.id) AS quantity "
+            +(sale?"":",(SELECT COALESCE(SUM(i.gain_kg),0) FROM purchase_items i WHERE i.purchase_id=d.id) AS gain_kg ")
             +"FROM "+table+" d LEFT JOIN corrections c ON c.kind='"+(sale?"SALE":"PURCHASE")+"' AND c.source_id=d.id LEFT JOIN correction_replacements r ON r.correction_id=c.id LEFT JOIN "+partyTable+" p ON p.id=d."+party+" WHERE (COALESCE(p.name,'Fornecedor não informado') LIKE :q ESCAPE '!' OR CAST(d.id AS CHAR) LIKE :q ESCAPE '!')";
         var params=new HashMap<String,Object>();
         params.put("q",page.like());
@@ -119,10 +144,11 @@ public class TradeService {
         return sql.page(base+window,"d.id DESC",params,page).flatMap(result -> {
             String gross=sale ? "gross_total" : "total";
             String discount=sale ? "discount_amount" : "0";
-            String events="SELECT total,quantity,"+gross+" AS gross_total,"+discount+" AS discount_amount,occurred_at AS event_at,0 AS reversal FROM ("+base+") originals "
-                +"UNION ALL SELECT -total,-quantity,-"+gross+",-("+discount+"),cancelled_at,1 FROM ("+base+") cancelled WHERE correction_id IS NOT NULL";
+            String gain=sale ? "0" : "gain_kg";
+            String events="SELECT total,quantity,"+gain+" AS gain_kg,"+gross+" AS gross_total,"+discount+" AS discount_amount,occurred_at AS event_at,0 AS reversal FROM ("+base+") originals "
+                +"UNION ALL SELECT -total,-quantity,-"+gain+",-"+gross+",-("+discount+"),cancelled_at,1 FROM ("+base+") cancelled WHERE correction_id IS NOT NULL";
             String filter=from==null ? "" : " WHERE event_at>=:from AND event_at<:to";
-            return sql.one("SELECT COALESCE(SUM(total),0) AS total,COALESCE(SUM(quantity),0) AS quantity,COALESCE(SUM(gross_total),0) AS gross_total,COALESCE(SUM(discount_amount),0) AS discount_amount,"
+            return sql.one("SELECT COALESCE(SUM(total),0) AS total,COALESCE(SUM(quantity),0) AS quantity,COALESCE(SUM(gain_kg),0) AS gain_kg,COALESCE(SUM(gross_total),0) AS gross_total,COALESCE(SUM(discount_amount),0) AS discount_amount,"
                 +"COALESCE(SUM(IF(reversal=0,total,0)),0) AS registered_total,COALESCE(SUM(IF(reversal=1,-total,0)),0) AS reversed_total,COALESCE(SUM(IF(reversal=1,-quantity,0)),0) AS reversed_quantity FROM ("+events+") events"+filter,params)
                 .map(summary -> new PageResult(result.items(),result.page(),result.size(),result.total(),result.totalPages(),result.hasNext(),result.hasPrevious(),summary));
         });

@@ -91,10 +91,11 @@ public class DashboardService {
               FROM periods JOIN settlement_events ON occurred_at>=lo AND occurred_at<hi GROUP BY idx
             ), stock_by_period AS (
               SELECT idx,SUM(IF(type='LOSS',-value_delta,0)) losses,
-                     SUM(IF(type='PURCHASE',quantity_delta,0)) purchased_kg,
+                     SUM(IF(m.type='PURCHASE',IF(m.correction_id IS NULL,i.quantity,-i.quantity),0)) purchased_kg,
                      SUM(IF(type='SALE',-quantity_delta,0)) sold_kg,
                      SUM(IF(type='LOSS',-quantity_delta,0)) lost_kg
-              FROM periods JOIN stock_events ON occurred_at>=lo AND occurred_at<hi GROUP BY idx
+              FROM periods JOIN stock_events m ON m.occurred_at>=lo AND m.occurred_at<hi
+              LEFT JOIN purchase_items i ON i.id=m.purchase_item_id GROUP BY idx
             )
             SELECT p.idx,COALESCE(revenue,0) revenue,
                    COALESCE(revenue,0)-COALESCE(cost,0)-COALESCE(expenses,0)-COALESCE(losses,0) operating_result,

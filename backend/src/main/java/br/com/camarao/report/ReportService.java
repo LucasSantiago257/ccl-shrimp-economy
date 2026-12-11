@@ -59,7 +59,9 @@ public class ReportService {
               (SELECT COALESCE(SUM(total),0) FROM purchase_events WHERE occurred_at>=:from AND occurred_at<:to) AS purchases,
               (SELECT COALESCE(SUM(total),0) FROM expense_events WHERE occurred_at>=:from AND occurred_at<:to) AS expenses,
               (SELECT COALESCE(-SUM(value_delta),0) FROM stock_events WHERE type='LOSS' AND occurred_at>=:from AND occurred_at<:to) AS losses,
-              (SELECT COALESCE(SUM(quantity_delta),0) FROM stock_events WHERE type='PURCHASE' AND occurred_at>=:from AND occurred_at<:to) AS purchased_kg,
+              (SELECT COALESCE(SUM(IF(m.correction_id IS NULL,i.quantity,-i.quantity)),0)
+                FROM stock_events m JOIN purchase_items i ON i.id=m.purchase_item_id
+                WHERE m.type='PURCHASE' AND m.occurred_at>=:from AND m.occurred_at<:to) AS purchased_kg,
               (SELECT COALESCE(-SUM(quantity_delta),0) FROM stock_events WHERE type='SALE' AND occurred_at>=:from AND occurred_at<:to) AS sold_kg,
               (SELECT COALESCE(-SUM(quantity_delta),0) FROM stock_events WHERE type='LOSS' AND occurred_at>=:from AND occurred_at<:to) AS lost_kg,
               (SELECT COALESCE(SUM(amount),0) FROM settlement_events WHERE direction='IN' AND occurred_at>=:from AND occurred_at<:to) AS received,

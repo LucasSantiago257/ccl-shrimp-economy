@@ -33,7 +33,7 @@ export function ClosingsPanel({ from, to, revision, saved }: { from: string; to:
   {view !== null && <Modal title={`Snapshot do fechamento #${view}`} close={() => setView(null)}><SnapshotView id={view} /></Modal>}</>;
 }
 
-const columns: Record<string, string> = { source_name:'Origem', input_kg:'Peso consumido', target_name:'Produto obtido', output_kg:'Peso obtido', transferred_cost:'Custo transferido', opening_id:'Implantação', cash_amount:'Dinheiro inicial', note:'Observação', unit_cost:'Custo inicial / kg', total_cost:'Valor inicial do estoque', original_amount: 'Valor original', kind: 'Tipo', source_id: 'Registro original / substituto', created_by: 'Responsável', correction_id: 'Correção', movement_id: 'Movimento original', id: 'ID', customer_name: 'Cliente', supplier_name: 'Fornecedor', party_name: 'Pessoa / origem', product_name: 'Produto', gross_total: 'Subtotal', discount_amount: 'Desconto', total: 'Total', cost_total: 'Custo aplicado', quantity: 'Quantidade', unit_price: 'Preço / kg', occurred_at: 'Data do registro', sale_id: 'Venda', purchase_id: 'Compra', amount: 'Valor', paid: 'Baixado até o fim', outstanding: 'Em aberto no fim', direction: 'Movimento', method: 'Forma', title_id: 'Conta', settlement_id: 'Pagamento', category: 'Categoria', description: 'Descrição', type: 'Tipo', quantity_delta: 'Variação kg', value_delta: 'Variação de custo', reason: 'Motivo', nature: 'Natureza', due_date: 'Vencimento' };
+const columns: Record<string, string> = { gain_per_box_kg: "Ganho / caixa", gain_kg: "Ganho total", source_name:'Origem', input_kg:'Peso consumido', target_name:'Produto obtido', output_kg:'Peso obtido', transferred_cost:'Custo transferido', opening_id:'Implantação', cash_amount:'Dinheiro inicial', note:'Observação', unit_cost:'Custo inicial / kg', total_cost:'Valor inicial do estoque', original_amount: 'Valor original', kind: 'Tipo', source_id: 'Registro original / substituto', created_by: 'Responsável', correction_id: 'Correção', movement_id: 'Movimento original', id: 'ID', customer_name: 'Cliente', supplier_name: 'Fornecedor', party_name: 'Pessoa / origem', product_name: 'Produto', gross_total: 'Subtotal', discount_amount: 'Desconto', total: 'Total', cost_total: 'Custo aplicado', quantity: 'Quantidade', unit_price: 'Preço / kg', occurred_at: 'Data do registro', sale_id: 'Venda', purchase_id: 'Compra', amount: 'Valor', paid: 'Baixado até o fim', outstanding: 'Em aberto no fim', direction: 'Movimento', method: 'Forma', title_id: 'Conta', settlement_id: 'Pagamento', category: 'Categoria', description: 'Descrição', type: 'Tipo', quantity_delta: 'Variação kg', value_delta: 'Variação de custo', reason: 'Motivo', nature: 'Natureza', due_date: 'Vencimento' };
 const sections: [string, string, string[]][] = [
   ['processing_batches', 'Beneficiamentos', ['id', 'source_name', 'input_kg', 'target_name', 'output_kg', 'transferred_cost', 'occurred_at']],
   ['opening_balances','Implantação dos saldos',['id','cash_amount','note','created_by','occurred_at']],
@@ -47,7 +47,7 @@ const sections: [string, string, string[]][] = [
   ['sales', 'Vendas', ['id', 'customer_name', 'gross_total', 'discount_amount', 'total', 'cost_total', 'occurred_at']],
   ['sale_items', 'Itens das vendas', ['sale_id', 'product_name', 'quantity', 'unit_price', 'total', 'cost_total']],
   ['purchases', 'Compras', ['id', 'supplier_name', 'total', 'occurred_at']],
-  ['purchase_items', 'Itens das compras', ['purchase_id', 'product_name', 'quantity', 'unit_price', 'total']],
+  ['purchase_items', 'Itens das compras', ['purchase_id', 'product_name', 'quantity', 'gain_per_box_kg', 'gain_kg', 'unit_price', 'total']],
   ['expenses', 'Despesas', ['id', 'description', 'category', 'total', 'occurred_at']],
   ['settlements', 'Recebimentos e pagamentos', ['id', 'direction', 'method', 'amount', 'occurred_at']],
   ['settlement_allocations', 'Vínculos dos pagamentos', ['settlement_id', 'title_id', 'amount']],
@@ -59,7 +59,7 @@ function cell(row: SnapshotRecord, key: string) {
   const value = row[key]; if (value == null) return '—';
   if (key === 'occurred_at') return timestamp(String(value));
   if (key === 'due_date') return date(String(value));
-  if (['quantity', 'quantity_delta', 'input_kg', 'output_kg', 'sold_kg', 'remaining_kg'].includes(key)) return kg(value);
+  if (['quantity', 'quantity_delta', 'input_kg', 'output_kg', 'sold_kg', 'remaining_kg', 'gain_per_box_kg', 'gain_kg'].includes(key)) return kg(value);
   if (key === 'transferred_cost') return money(value);
   if ((key === 'type' || key === 'kind') && value === 'PROCESS') return 'Beneficiamento';
   if (['cash_amount', 'total_cost', 'unit_cost', 'original_amount', 'gross_total', 'discount_amount', 'total', 'cost_total', 'unit_price', 'value_delta', 'amount', 'paid', 'outstanding'].includes(key)) return money(value);

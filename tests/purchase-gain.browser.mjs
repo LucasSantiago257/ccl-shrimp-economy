@@ -1,0 +1,95 @@
+import { chromium } from 'playwright';
+import { randomUUID } from 'node:crypto';
+import assert from 'node:assert/strict';
+
+// Use the isolated Docker test project, never the operational database.
+const base = 'http://127.0.0.1:15145';
+const browser = await chromium.launch({ channel: 'msedge', headless: true });
+const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+
+async function get(path) {
+  const response = await context.request.get(base + path);
+  assert.equal(response.status(), 200, await response.text());
+  return response.json();
+}
+
+async function post(path, data, status = 200) {
+  const csrf = await get('/api/auth/csrf');
+  const response = await context.request.post(base + '/api/v1/' + path, {
+    data, headers: { [csrf.header]: csrf.token, 'Idempotency-Key': randomUUID() },
+  });
+  assert.equal(response.status(), status, await response.text());
+  return response.json();
+}
+
+try {
+  const csrf = await get('/api/auth/csrf');
+  const login = await context.request.post(base+'/api/login', {
+    form: { username: 'boxes-qa', password: 'Boxes-QA-Only-2026!' }, headers: { [csrf.header]: csrf.token },
+  });
+  assert.equal(login.status(), 204);
+  const { date } = await get('/api/v1/closings/status');
+  const productName = 'Ganho QA ' + randomUUID().slice(0, 8);
+  const { id: productId } = await post('products', { name: productName, suggestedPrice: '50', minimumStock: '0', active: true });
+  const report = () => get('/api/v1/reports/result?from=' + date + '&to=' + date);
+  const initial = (await report()).metrics;
+  const dashboard = () => get('/api/v1/reports/dashboard?from=' + date + '&to=' + date);
+  const page = await context.newPage();
+  await page.goto(base);
+  await page.getByRole('button', { name: 'Abrir menu', exact: true }).click();
+  await page.getByRole('button', { name: 'Compras', exact: true }).click();
+  await page.getByRole('button', { name: 'Nova compra', exact: true }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByLabel('Buscar Produto', { exact: true }).fill(productName);
+  await dialog.getByRole('option', { name: productName, exact: true }).waitFor({ state: 'attached' });
+  await dialog.getByLabel('Produto', { exact: true }).selectOption(String(productId));
+  await dialog.getByLabel('Informar quantidade em').selectOption('BOX');
+  await dialog.getByLabel('Quantidade (caixas)').fill('2');
+  await dialog.getByLabel('Ganho (kg por caixa)').fill('2');
+  await dialog.getByLabel('Custo / kg (R$)', { exact: true }).fill('30');
+  await dialog.getByLabel('Condição de pagamento').selectOption('none');
+  await dialog.getByText('Ganho total de', { exact: false }).waitFor();
+  const saved = page.waitForResponse(r => r.url().endsWith('/api/v1/purchases') && r.request().method() === 'POST');
+  await dialog.getByRole('button', { name: 'Confirmar compra' }).click();
+  const response = await saved;
+  assert.equal(response.status(), 200, await response.text());
+  const { id: boxedId } = await response.json();
+  await dialog.waitFor({ state: 'hidden' });
+
+  const items = id => get('/api/v1/purchases/' + id + '/items');
+  const lot = async purchase => (await get('/api/v1/stock/lots?productId=' + productId)).find(l => l.origin_id === purchase);
+  const [boxed] = await items(boxedId);
+  assert.equal(Number(boxed.quantity), 30);
+  assert.equal(Number(boxed.gain_kg), 4);
+  assert.equal(Number(boxed.total), 900);
+  assert.equal(Number((await lot(boxedId)).quantity), 34);
+  assert.equal(Number((await lot(boxedId)).stock_value), 900);
+
+  const line = { productId, quantity: '20', unitPrice: '30', gainPerBoxKg: '1', gainBoxWeightKg: '15' };
+  const trade = { items: [line], paidAmount: '0', payInFull: false, method: 'PIX', dueDate: date };
+  const { id: kilosId } = await post('purchases', trade);
+  assert.equal(Number((await items(kilosId))[0].gain_kg), 1.333);
+  assert.equal(Number((await lot(kilosId)).quantity), 21.333);
+  const edit = await get('/api/v1/purchases/' + kilosId + '/edit');
+  assert.equal(Number(edit.items[0].gain_box_weight_kg), 15);
+  const { id: updated } = await post('purchases/' + kilosId + '/edit', {
+    reason: 'Corrigir ganho por caixa',
+    trade: { ...trade, items: [{ ...line, gainPerBoxKg: '2' }] },
+  });
+  assert.equal(await lot(kilosId), undefined);
+  assert.equal(Number((await lot(updated)).quantity), 22.667);
+  let { metrics } = await report();
+  assert.equal(Number(metrics.purchases) - Number(initial.purchases), 1500);
+  assert.equal(Number(metrics.purchased_kg) - Number(initial.purchased_kg), 50);
+  await post('corrections/PURCHASE/' + boxedId, { reason: 'Verificar estorno do ganho' });
+  assert.equal(await lot(boxedId), undefined);
+  ({ metrics } = await report());
+  assert.equal(Number(metrics.purchases) - Number(initial.purchases), 600);
+  assert.equal(Number(metrics.purchased_kg) - Number(initial.purchased_kg), 20);
+  assert.equal(Number((await dashboard()).series[0].purchased_kg), Number(metrics.purchased_kg));
+  await post('purchases', { ...trade, items: [{ ...line, gainBoxWeightKg: undefined }] }, 422);
+  assert.equal(Number((await lot(updated)).quantity), 22.667);
+  console.log('Ganho por caixa em compras por caixa e por quilo, financeiro, estoque, edição e estorno validados.');
+} finally {
+  await browser.close();
+}

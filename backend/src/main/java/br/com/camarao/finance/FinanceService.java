@@ -22,6 +22,9 @@ public class FinanceService {
         @NotNull @DecimalMin("0.01") @Digits(integer=12,fraction=2) BigDecimal amount,
         @NotNull @DecimalMin("0") @Digits(integer=12,fraction=2) BigDecimal paidAmount,
         @NotBlank @Pattern(regexp="CASH|PIX|TRANSFER|CARD") String method,@NotNull LocalDate dueDate) {}
+    private static final String TITLE_ALLOCATIONS =
+        " LEFT JOIN (SELECT title_id,SUM(amount) paid FROM allocation_events GROUP BY title_id) a ON a.title_id=t.id ";
+    private static final String TITLE_OUTSTANDING = "IF(t.cancelled_at IS NULL,t.amount,0)-COALESCE(a.paid,0)";
     private final Sql sql;
     private final Idempotency idempotency;
     private final PeriodGuard periods;
@@ -77,12 +80,28 @@ public class FinanceService {
                     Map.of("expense",id,"amount",expense.amount(),"at",now,"due",expense.dueDate()))
                     .flatMap(title -> expense.paidAmount().signum()==0 ? Mono.just(id) : settle(List.of(new Allocation(title,expense.paidAmount())),expense.method(),now,actor).thenReturn(id)));
     }
+    public Mono<PageResult> pendingCustomers(PageQuery page) {
+        String balances = """
+            SELECT c.id, c.name, t.due_date, %s AS outstanding
+            FROM title_positions t JOIN customers c ON c.id=t.customer_id
+            %s
+            WHERE t.nature='RECEIVABLE' AND c.name LIKE :q ESCAPE '!' AND %s>0
+            """.formatted(TITLE_OUTSTANDING,TITLE_ALLOCATIONS,TITLE_OUTSTANDING);
+        return sql.page("""
+            SELECT id, name, COUNT(*) AS pending_count, MIN(due_date) AS next_due,
+                SUM(outstanding) AS outstanding,
+                SUM(CASE WHEN due_date<:today THEN outstanding ELSE 0 END) AS overdue
+            FROM (%s) balances GROUP BY id,name
+            """.formatted(balances), "next_due,name,id",
+            Map.of("q",page.like(),"today",Rules.today()),page,"outstanding","overdue");
+    }
+
     public Mono<PageResult> titles(String nature,long customerId,boolean openOnly,boolean purchasesOnly,PageQuery page) {
         Rules.require(nature.equals("RECEIVABLE")||nature.equals("PAYABLE"),"Natureza financeira inválida.");
-        return sql.page("SELECT t.*,COALESCE(c.name,s.name,e.description,NULLIF(t.opening_description,''),CONCAT('Compra #',t.purchase_id,' · fornecedor não informado')) AS party_name,COALESCE(a.paid,0) AS paid,IF(t.cancelled_at IS NULL,t.amount,0)-COALESCE(a.paid,0) AS outstanding "
+        return sql.page("SELECT t.*,COALESCE(c.name,s.name,e.description,NULLIF(t.opening_description,''),CONCAT('Compra #',t.purchase_id,' · fornecedor não informado')) AS party_name,COALESCE(a.paid,0) AS paid,"+TITLE_OUTSTANDING+" AS outstanding "
             +"FROM title_positions t LEFT JOIN customers c ON c.id=t.customer_id LEFT JOIN suppliers s ON s.id=t.supplier_id LEFT JOIN expenses e ON e.id=t.expense_id "
-            +"LEFT JOIN (SELECT title_id,SUM(amount) paid FROM allocation_events GROUP BY title_id) a ON a.title_id=t.id "
-            +"WHERE t.nature=:nature AND (:customer=0 OR t.customer_id=:customer) AND (:openOnly=0 OR IF(t.cancelled_at IS NULL,t.amount,0)>COALESCE(a.paid,0)) AND (:purchasesOnly=0 OR t.purchase_id IS NOT NULL OR t.opening_purchase=TRUE) AND (COALESCE(c.name,s.name,e.description,NULLIF(t.opening_description,''),'Fornecedor não informado') LIKE :q ESCAPE '!' OR CAST(t.id AS CHAR) LIKE :q ESCAPE '!' OR CAST(COALESCE(t.sale_id,t.purchase_id,t.expense_id) AS CHAR) LIKE :q ESCAPE '!')",
+            +TITLE_ALLOCATIONS
+            +"WHERE t.nature=:nature AND (:customer=0 OR t.customer_id=:customer) AND (:openOnly=0 OR "+TITLE_OUTSTANDING+">0) AND (:purchasesOnly=0 OR t.purchase_id IS NOT NULL OR t.opening_purchase=TRUE) AND (COALESCE(c.name,s.name,e.description,NULLIF(t.opening_description,''),'Fornecedor não informado') LIKE :q ESCAPE '!' OR CAST(t.id AS CHAR) LIKE :q ESCAPE '!' OR CAST(COALESCE(t.sale_id,t.purchase_id,t.expense_id) AS CHAR) LIKE :q ESCAPE '!')",
             "t.due_date,t.id",Map.of("nature",nature,"customer",customerId,"openOnly",openOnly?1:0,"purchasesOnly",purchasesOnly?1:0,"q",page.like()),page,"amount","paid","outstanding");
     }
     public Mono<PageResult> settlements(long customerId,PageQuery page) {

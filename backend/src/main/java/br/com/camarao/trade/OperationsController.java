@@ -52,6 +52,12 @@ public class OperationsController {
     @PostMapping("/purchases") public Mono<Map<String,Long>> purchase(@RequestHeader("Idempotency-Key") String key,@Valid @RequestBody TradeService.Trade body,Principal actor) {
         return trade.confirm(false,key,body,actor.getName());
     }
+    @GetMapping("/finance/pending-customers")
+    public Mono<PageResult> pendingCustomers(@RequestParam(defaultValue="1") int page,@RequestParam(defaultValue="20") int size,
+        @RequestParam(defaultValue="") String q) {
+        return finance.pendingCustomers(new PageQuery(page,size,q));
+    }
+
     @GetMapping("/titles") public Mono<PageResult> titles(@RequestParam(defaultValue="RECEIVABLE") String nature,@RequestParam(defaultValue="0") long customerId,@RequestParam(defaultValue="false") boolean openOnly,@RequestParam(defaultValue="false") boolean purchasesOnly,@RequestParam(defaultValue="1") int page,@RequestParam(defaultValue="20") int size,@RequestParam(defaultValue="") String q) { return finance.titles(nature,customerId,openOnly,purchasesOnly,new PageQuery(page,size,q)); }
     @GetMapping("/settlements") public Mono<PageResult> settlements(@RequestParam(defaultValue="0") long customerId,@RequestParam(defaultValue="1") int page,@RequestParam(defaultValue="20") int size,@RequestParam(defaultValue="") String q) { return finance.settlements(customerId,new PageQuery(page,size,q)); }
     @PostMapping("/settlements") public Mono<Map<String,Long>> settlement(@RequestHeader("Idempotency-Key") String key,@Valid @RequestBody FinanceService.Payment payment,Principal actor) {

@@ -3,7 +3,7 @@ import * as api from './api';
 import { useState } from 'react';
 import { ClosingLots, ClosingsPanel } from './ClosingPages';
 import { Pager, SearchBox, StockPositionTable, usePagedResource } from './Pagination';
-import type { Page, Partner, Product, Report, Settlement, SnapshotRecord, Title } from './types';
+import type { Num, Page, Partner, Product, Report, Settlement, SnapshotRecord, Title } from './types';
 import { Empty, Field, Icon, MethodField, Modal, MutationForm, Panel, Status, date, kg, methods, money, text, today, useResource } from './ui';
 
 function PaymentModal({ title, close, saved }: { title: Title; close: () => void; saved: () => void }) {
@@ -11,8 +11,8 @@ function PaymentModal({ title, close, saved }: { title: Title; close: () => void
   return <Modal title={(receiving ? 'Receber de ' : 'Pagar · ') + title.party_name} close={close}><MutationForm path="/api/v1/settlements" button={receiving ? 'Confirmar recebimento' : 'Confirmar pagamento'} done={() => { close(); saved(); }} build={d => ({ method: text(d, 'method'), allocations: [{ titleId: title.id, amount: text(d, 'amount') }] })}><div className="payment-summary"><span>Conta #{title.id}</span><strong>{money(title.outstanding)}</strong><small>Valor em aberto · vencimento {date(title.due_date)}</small></div><Field label={(receiving ? 'Receber' : 'Pagar') + ' agora (R$)'} hint="Você pode informar apenas uma parte do valor em aberto."><input name="amount" type="number" required min="0.01" max={Number(title.outstanding)} step="0.01" defaultValue={Number(title.outstanding).toFixed(2)} autoFocus /></Field><MethodField /><p className="alert info">O lançamento será registrado com a data de hoje e vinculado a esta conta.</p></MutationForm></Modal>;
 }
 
-function TitlesTable({ titles, pay }: { titles: Title[]; pay: (title: Title) => void }) {
-  return !titles.length ? <Empty text="Nenhuma conta encontrada." /> : <div className="table-wrap"><table><thead><tr><th>Pessoa / origem</th><th>Vencimento</th><th>Total</th><th>Em aberto</th><th>Situação</th><th /></tr></thead><tbody>{titles.map(t => { const pending = Number(t.outstanding) > 0; const late = pending && t.due_date < today(); return <tr key={t.id}><td><strong>{t.party_name}</strong><small>Conta #{t.id} · {t.sale_id ? 'Venda #' + t.sale_id : t.purchase_id ? 'Compra #' + t.purchase_id : t.opening_id ? 'Saldo inicial #' + t.opening_id : 'Despesa #' + t.expense_id}</small></td><td>{date(t.due_date)}</td><td>{money(t.amount)}<small>Baixado: {money(t.paid)}</small></td><td><strong className={pending ? 'text-warn' : 'text-green'}>{money(t.outstanding)}</strong></td><td><span className={'badge ' + (!pending ? 'green' : late ? 'amber' : 'blue')}>{t.cancelled_at ? 'Cancelada' : !pending ? 'Quitada' : late ? 'Vencida' : Number(t.paid) > 0 ? 'Parcial' : 'Em aberto'}</span></td><td>{pending && <button className="text-button" onClick={() => pay(t)}>{t.nature === 'RECEIVABLE' ? 'Receber' : 'Pagar'}</button>}</td></tr>; })}</tbody></table></div>;
+function TitlesTable({ titles, pay, showIssuedDate = false }: { titles: Title[]; pay: (title: Title) => void; showIssuedDate?: boolean }) {
+  return !titles.length ? <Empty text="Nenhuma conta encontrada." /> : <div className="table-wrap"><table><thead><tr><th>Pessoa / origem</th><th>Vencimento</th><th>Total</th><th>Em aberto</th><th>Situação</th><th /></tr></thead><tbody>{titles.map(t => { const pending = Number(t.outstanding) > 0; const late = pending && t.due_date < today(); return <tr key={t.id}><td><strong>{t.party_name}</strong><small>Conta #{t.id} · {t.sale_id ? 'Venda #' + t.sale_id : t.purchase_id ? 'Compra #' + t.purchase_id : t.opening_id ? 'Saldo inicial #' + t.opening_id : 'Despesa #' + t.expense_id}</small>{showIssuedDate && t.issued_at && <small>Lançada em {date(t.issued_at)}</small>}</td><td>{date(t.due_date)}</td><td>{money(t.amount)}<small>Baixado: {money(t.paid)}</small></td><td><strong className={pending ? 'text-warn' : 'text-green'}>{money(t.outstanding)}</strong></td><td><span className={'badge ' + (!pending ? 'green' : late ? 'amber' : 'blue')}>{t.cancelled_at ? 'Cancelada' : !pending ? 'Quitada' : late ? 'Vencida' : Number(t.paid) > 0 ? 'Parcial' : 'Em aberto'}</span></td><td>{pending && <button className="text-button" onClick={() => pay(t)}>{t.nature === 'RECEIVABLE' ? 'Receber' : 'Pagar'}</button>}</td></tr>; })}</tbody></table></div>;
 }
 
 export function FinancePage({ revision, saved }: { revision: number; saved: () => void }) {
@@ -20,6 +20,63 @@ export function FinancePage({ revision, saved }: { revision: number; saved: () =
   const titles = usePagedResource<Title>('/api/v1/titles?nature=' + nature + '&openOnly=' + onlyOpen, revision); const settlements = usePagedResource<Settlement>('/api/v1/settlements', revision);
   const shown = titles.items;
   return <><div className="toolbar"><div className="tabs" role="group" aria-label="Natureza das contas"><button className={nature === 'RECEIVABLE' ? 'selected' : ''} onClick={() => setNature('RECEIVABLE')}>A receber</button><button className={nature === 'PAYABLE' ? 'selected' : ''} onClick={() => setNature('PAYABLE')}>A pagar</button></div><label className="checkbox"><input type="checkbox" checked={onlyOpen} onChange={e => setOnlyOpen(e.target.checked)} />Somente em aberto</label></div><Status loading={titles.loading} error={titles.error} /><Panel title={nature === 'RECEIVABLE' ? 'Contas dos clientes' : 'Compromissos da empresa'} hint={`${titles.data?.total || 0} contas · Em aberto: ${money(titles.data?.summary.outstanding || 0)}`} action={<SearchBox label="Buscar contas" value={titles.query} change={titles.setQuery} placeholder="Buscar por pessoa, origem ou número" />}><TitlesTable titles={shown} pay={setPayment} /><Pager label="Contas financeiras" data={titles.data} loading={titles.loading} changePage={titles.setPage} changeSize={titles.setSize} /></Panel><Panel title="Últimos recebimentos e pagamentos" hint={`${settlements.data?.total || 0} movimentos encontrados`} action={<SearchBox label="Buscar pagamentos" value={settlements.query} change={settlements.setQuery} placeholder="Buscar por pessoa ou número" />}><Status loading={settlements.loading} error={settlements.error} /><SettlementsTable records={settlements.items} /><Pager label="Pagamentos" data={settlements.data} loading={settlements.loading} changePage={settlements.setPage} changeSize={settlements.setSize} /></Panel>{payment && <PaymentModal title={payment} close={() => setPayment(null)} saved={saved} />}</>;
+}
+
+interface PendingCustomer {
+  id: number;
+  name: string;
+  pending_count: number;
+  next_due: string;
+  outstanding: Num;
+  overdue: Num;
+}
+
+export function PendingFinancePage({ revision, saved }: { revision: number; saved: () => void }) {
+  const list = usePagedResource<PendingCustomer>('/api/v1/finance/pending-customers', revision);
+  const [customer, setCustomer] = useState<PendingCustomer | null>(null);
+  if (customer) return <PendingCustomerDetail customer={customer} revision={revision} saved={saved}
+    back={() => setCustomer(null)} />;
+
+  return <>
+    <div className="toolbar">
+      <SearchBox label="Buscar cliente com fiado" value={list.query} change={list.setQuery} placeholder="Buscar pelo nome do cliente" />
+    </div>
+    <Status loading={list.loading} error={list.error} />
+    {list.data && <div className="kpi-grid">
+      <Kpi label="Clientes com pendência" value={String(list.data.total)} />
+      <Kpi label="Total em aberto" value={money(list.data.summary.outstanding)} />
+      <Kpi label="Total vencido" value={money(list.data.summary.overdue)} hint="Vencimentos anteriores a hoje" />
+    </div>}
+    <Panel title="Clientes com fiado pendente">
+      {list.items.length ? <div className="table-wrap"><table>
+        <thead><tr><th>Cliente</th><th>Em aberto</th><th>Vencimento mais antigo</th><th>Contas em aberto</th><th>Vencido</th></tr></thead>
+        <tbody>{list.items.map(row => <tr key={row.id}>
+          <td><button type="button" className="text-button" onClick={() => setCustomer(row)}>{row.name}</button></td>
+          <td><strong>{money(row.outstanding)}</strong></td><td>{date(row.next_due)}</td>
+          <td>{row.pending_count}</td><td>{money(row.overdue)}</td>
+        </tr>)}</tbody>
+      </table></div> : !list.loading && !list.error && <Empty text={list.query ? 'Nenhum cliente encontrado nessa busca.' : 'Nenhum cliente com fiado pendente.'} />}
+      <Pager label="Clientes com pendência" data={list.data} loading={list.loading} changePage={list.setPage} changeSize={list.setSize} />
+    </Panel>
+  </>;
+}
+
+function PendingCustomerDetail({ customer, revision, saved, back }: {
+  customer: PendingCustomer; revision: number; saved: () => void; back: () => void;
+}) {
+  const [payment, setPayment] = useState<Title | null>(null);
+  const titles = usePagedResource<Title>(`/api/v1/titles?nature=RECEIVABLE&customerId=${customer.id}&openOnly=true`, revision);
+
+  return <>
+    <div className="toolbar"><button type="button" className="button secondary" onClick={back}>Voltar aos clientes</button></div>
+    <Status loading={titles.loading} error={titles.error} />
+    <Panel title={customer.name} hint={titles.data ? `${titles.data.total} contas em aberto · ${money(titles.data.summary.outstanding)} a receber` : undefined}>
+      <h3 className="section-title">Compras fiadas em aberto</h3>
+      {!titles.loading && !titles.error && <TitlesTable titles={titles.items} pay={setPayment} showIssuedDate />}
+      <Pager label="Compras fiadas" data={titles.data} loading={titles.loading} changePage={titles.setPage} changeSize={titles.setSize} />
+    </Panel>
+    {payment && <PaymentModal title={payment} close={() => setPayment(null)} saved={saved} />}
+  </>;
 }
 
 function SettlementsTable({ records }: { records: Settlement[] }) {
@@ -42,8 +99,8 @@ const metricLabels: Record<string, string> = {
   initial_cash: 'Saldo inicial importado no período', opening_cash: 'Saldo dos lançamentos antes do período', closing_cash: 'Saldo dos lançamentos até a data final', receivables: 'Contas a receber na data final', payables: 'Contas a pagar na data final',
   purchased_kg: 'Quilos comprados', sold_kg: 'Quilos vendidos', lost_kg: 'Quilos perdidos',
 };
-export function Kpi({ label, value, hint, icon = 'report', featured = false }: { label: string; value: string; hint: string; icon?: string; featured?: boolean }) {
-  return <article className={'kpi ' + (featured ? 'featured' : '')}><div className="kpi-top"><span>{label}</span><span className="kpi-icon"><Icon name={icon} size={19} /></span></div><strong>{value}</strong><small>{hint}</small></article>;
+export function Kpi({ label, value, hint, icon = 'report', featured = false }: { label: string; value: string; hint?: string; icon?: string; featured?: boolean }) {
+  return <article className={'kpi ' + (featured ? 'featured' : '')}><div className="kpi-top"><span>{label}</span><span className="kpi-icon"><Icon name={icon} size={19} /></span></div><strong>{value}</strong>{hint && <small>{hint}</small>}</article>;
 }
 
 export function Dashboard({ revision, navigate }: { revision: number; navigate: (page: string) => void }) {
@@ -63,7 +120,7 @@ function PendingDashboard({ receivables, payables, error, navigate }: { receivab
   if (!sales.length && !purchases.length) return null;
   return <div className="dashboard-grid pending-dashboard">{[[sales, 'Vendas a receber', 'Cliente'], [purchases, 'Compras a pagar', 'Fornecedor']].map(([rawRows, title, party]) => {
     const rows = rawRows as Title[]; if (!rows.length) return null;
-    return <Panel key={String(title)} title={String(title)} hint="Até 5 pendências, por ordem de vencimento" action={<button className="text-button" onClick={() => navigate('finance')}>Abrir financeiro</button>}><div className="table-wrap"><table><thead><tr><th>{String(party)} / origem</th><th>Vencimento</th><th>Em aberto</th></tr></thead><tbody>{rows.slice(0, 5).map(t => <tr key={t.id}><td><strong>{t.party_name}</strong><small>{t.sale_id ? 'Venda #' + t.sale_id : t.purchase_id ? 'Compra #' + t.purchase_id : 'Saldo inicial #' + t.opening_id}</small></td><td>{date(t.due_date)}</td><td className="text-warn">{money(t.outstanding)}</td></tr>)}</tbody></table></div></Panel>;
+    return <Panel key={String(title)} title={String(title)} hint="Até 5 pendências, por ordem de vencimento" action={<button className="text-button" onClick={() => navigate(party === 'Cliente' ? 'pending-finance' : 'finance')}>{party === 'Cliente' ? 'Ver pendências' : 'Abrir financeiro'}</button>}><div className="table-wrap"><table><thead><tr><th>{String(party)} / origem</th><th>Vencimento</th><th>Em aberto</th></tr></thead><tbody>{rows.slice(0, 5).map(t => <tr key={t.id}><td><strong>{t.party_name}</strong><small>{t.sale_id ? 'Venda #' + t.sale_id : t.purchase_id ? 'Compra #' + t.purchase_id : 'Saldo inicial #' + t.opening_id}</small></td><td>{date(t.due_date)}</td><td className="text-warn">{money(t.outstanding)}</td></tr>)}</tbody></table></div></Panel>;
   })}</div>;
 }
 

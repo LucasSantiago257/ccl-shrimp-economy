@@ -6,7 +6,7 @@ import type { PeriodStatus } from './types';
 import { PartnersPage, ProductsPage } from './CatalogPages';
 import { TradesPage, StockPage, ExpensesPage } from './OperationPages';
 import { ProcessingPage } from './ProcessingPage';
-import { FinancePage, ResultPage, Dashboard } from './FinancePages';
+import { FinancePage, PendingFinancePage, ResultPage, Dashboard } from './FinancePages';
 import { AnalyticsPage } from './AnalyticsPage';
 import { ProfilePage, RecoveryPage } from './ProfilePage';
 import { OpeningPage, OpeningReminder } from './OpeningPage';
@@ -29,6 +29,7 @@ const pages = [
   { id: 'processing', label: 'Beneficiamento', icon: 'box', description: 'Transforme matéria-prima em produtos para venda e acompanhe o rendimento.' },
   { id: 'analytics', label: 'Dashboards', icon: 'report', group: 'RESULTADOS', description: 'Acompanhe vendas, caixa e estoque ao longo do tempo.' },
   { id: 'finance', label: 'Financeiro', icon: 'wallet', description: 'Recebimentos e pagamentos no seu ritmo.' },
+  { id: 'pending-finance', label: 'Pendências Financeiras', icon: 'people', description: 'Veja quem comprou fiado e o que falta receber.' },
   { id: 'expenses', label: 'Despesas', icon: 'wallet', description: 'Registre os gastos da operação.' },
   { id: 'result', label: 'Fechamento', icon: 'report', description: 'Confira o resultado gerencial do período.' },
   { id: 'corrections', label: 'Correções', icon: 'report', description: 'Corrija erros com histórico e ajustes de estoque e financeiro.' },
@@ -116,6 +117,7 @@ function Shell({ username, signOut }: { username: string; signOut: () => void })
       {page === 'stock' && <StockPage revision={revision} saved={saved} />}
       {page === 'processing' && <ProcessingPage revision={revision} saved={saved} />}
       {page === 'finance' && <FinancePage revision={revision} saved={saved} />}
+      {page === 'pending-finance' && <PendingFinancePage revision={revision + clockRevision} saved={saved} />}
       {page === 'expenses' && <ExpensesPage revision={revision} saved={saved} />}
       {page === 'result' && <ResultPage revision={revision + clockRevision} saved={saved} />}
       {correction && <CorrectionModal key={correction.kind+':'+correction.id} target={correction} revision={revision} close={() => setCorrection(null)} saved={saved} recreate={recreate} />}

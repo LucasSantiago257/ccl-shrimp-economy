@@ -47,8 +47,8 @@ export function Field({ label, children, hint }: { label: string; children: Reac
     ? cloneElement(children, { id, 'aria-describedby': hint ? id + '-hint' : undefined }) : children;
   return <div className="field"><label htmlFor={id}>{label}</label>{control}{hint && <small id={id + '-hint'}>{hint}</small>}</div>;
 }
-export function MethodField() {
-  return <Field label="Forma de pagamento"><select name="method" defaultValue="PIX">{Object.entries(methods).map(([value, label]) => <option value={value} key={value}>{label}</option>)}</select></Field>;
+export function MethodField({ initial = "PIX" }: { initial?: string }) {
+  return <Field label="Forma de pagamento"><select name="method" defaultValue={initial}>{Object.entries(methods).map(([value, label]) => <option value={value} key={value}>{label}</option>)}</select></Field>;
 }
 export function Modal({ title, children, close }: { title: string; children: ReactNode; close: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -64,7 +64,7 @@ export function MutationForm({ path, method = 'POST', build, done, children, but
   const replacement = useContext(ReplacementContext);
   const replacing = !!replacement.request && postingPaths[replacement.request.kind] === path && method === 'POST';
   const effectivePath = replacing ? '/api/v1/corrections/'+replacement.request!.correctionId+'/replacement/new' : path;
-  const blocked = closedDay && method === 'POST' && (path.startsWith('/api/v1/corrections/') || path.startsWith('/api/v1/opening-balances') || ['/api/v1/sales', '/api/v1/purchases', '/api/v1/settlements', '/api/v1/expenses', '/api/v1/fixed-expenses', '/api/v1/stock/losses', '/api/v1/processing'].includes(path));
+  const blocked = closedDay && method === 'POST' && (/^\/api\/v1\/(sales|purchases)\/\d+\/edit$/.test(path) || path.startsWith('/api/v1/corrections/') || path.startsWith('/api/v1/opening-balances') || ['/api/v1/sales', '/api/v1/purchases', '/api/v1/settlements', '/api/v1/expenses', '/api/v1/fixed-expenses', '/api/v1/stock/losses', '/api/v1/processing'].includes(path));
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault(); if (pending.current || blocked) return; pending.current = true; setBusy(true); setError('');
     try {

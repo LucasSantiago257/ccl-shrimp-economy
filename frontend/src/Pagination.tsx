@@ -38,8 +38,8 @@ export function Pager({ data, loading, label, changePage, changeSize, compact = 
   </nav>;
 }
 
-export function RemoteSelect<T extends { id: number; name: string }>({ path, label, name, value, onSelect, required = true, autoFirst = false, revision = 0, optionLabel }: {
-  path: string; label: string; name?: string; value: string; onSelect: (item: T | undefined) => void; required?: boolean; autoFirst?: boolean; revision?: number; optionLabel?: (item: T) => string;
+export function RemoteSelect<T extends { id: number; name: string }>({ path, label, name, value, onSelect, required = true, autoFirst = false, revision = 0, optionLabel, initialOption }: {
+  path: string; label: string; name?: string; value: string; onSelect: (item: T | undefined) => void; required?: boolean; autoFirst?: boolean; revision?: number; optionLabel?: (item: T) => string; initialOption?: { id: number; name: string };
 }) {
   const list = usePagedResource<T>(path, revision);
   const [remembered, setRemembered] = useState<T>();
@@ -48,7 +48,7 @@ export function RemoteSelect<T extends { id: number; name: string }>({ path, lab
   const items = [...list.items];
   if (remembered && String(remembered.id) === value && !items.some(i => String(i.id) === value)) items.unshift(remembered);
   return <div className="remote-select"><Field label={label}><select name={name} required={required} value={value} disabled={list.loading && !value} onChange={e => choose(items.find(i => String(i.id) === e.target.value))}>
-    <option value="" disabled={required}>{required ? 'Selecione uma opção' : 'Não informado'}</option>{items.map(item => <option key={item.id} value={item.id}>{optionLabel ? optionLabel(item) : item.name}</option>)}
+    <option value="" disabled={required}>{required ? 'Selecione uma opção' : 'Não informado'}</option>{initialOption && String(initialOption.id) === value && !items.some(item => item.id === initialOption.id) && <option value={initialOption.id}>{initialOption.name}</option>}{items.map(item => <option key={item.id} value={item.id}>{optionLabel ? optionLabel(item) : item.name}</option>)}
   </select></Field><input type="search" aria-label={'Buscar ' + label} placeholder={'Buscar ' + label.toLowerCase()} value={list.query} maxLength={200} onChange={e => list.setQuery(e.target.value)} />
     <Status loading={list.loading} error={list.error} /><Pager label={label} data={list.data} loading={list.loading} changePage={list.setPage} compact />
   </div>;

@@ -106,8 +106,8 @@ public class TradeService {
         Rules.require((from==null)==(to==null),"Informe as duas datas do período.");
         if(from!=null) Rules.require(!from.isAfter(to) && java.time.temporal.ChronoUnit.DAYS.between(from,to)<=3660,"Informe um período válido de até dez anos.");
         String table=sale?"sales":"purchases",partyTable=sale?"customers":"suppliers",party=sale?"customer_id":"supplier_id",doc=sale?"sale_id":"purchase_id";
-        String base="SELECT d.*,c.id AS correction_id,c.occurred_at AS cancelled_at,COALESCE(p.name,'Fornecedor não informado') AS party_name,(SELECT SUM(i.quantity) FROM "+(sale?"sale_items":"purchase_items")+" i WHERE i."+doc+"=d.id) AS quantity "
-            +"FROM "+table+" d LEFT JOIN corrections c ON c.kind='"+(sale?"SALE":"PURCHASE")+"' AND c.source_id=d.id LEFT JOIN "+partyTable+" p ON p.id=d."+party+" WHERE (COALESCE(p.name,'Fornecedor não informado') LIKE :q ESCAPE '!' OR CAST(d.id AS CHAR) LIKE :q ESCAPE '!')";
+        String base="SELECT d.*,c.id AS correction_id,r.source_id AS replacement_id,c.occurred_at AS cancelled_at,COALESCE(p.name,'Fornecedor não informado') AS party_name,(SELECT SUM(i.quantity) FROM "+(sale?"sale_items":"purchase_items")+" i WHERE i."+doc+"=d.id) AS quantity "
+            +"FROM "+table+" d LEFT JOIN corrections c ON c.kind='"+(sale?"SALE":"PURCHASE")+"' AND c.source_id=d.id LEFT JOIN correction_replacements r ON r.correction_id=c.id LEFT JOIN "+partyTable+" p ON p.id=d."+party+" WHERE (COALESCE(p.name,'Fornecedor não informado') LIKE :q ESCAPE '!' OR CAST(d.id AS CHAR) LIKE :q ESCAPE '!')";
         var params=new HashMap<String,Object>();
         params.put("q",page.like());
         String window="";
@@ -127,7 +127,37 @@ public class TradeService {
                 .map(summary -> new PageResult(result.items(),result.page(),result.size(),result.total(),result.totalPages(),result.hasNext(),result.hasPrevious(),summary));
         });
     }
+    @Transactional(readOnly=true)
+    public Mono<Map<String,Object>> editDetails(boolean sale,long id) {
+        return editableTrade(sale,id).flatMap(document -> items(sale,id).collectList()
+            .map(lines -> Map.of("document",document,"items",lines)));
+    }
+
+    public Mono<Map<String,Object>> editableTrade(boolean sale,long id) {
+        String table=sale?"sales":"purchases";
+        String titleColumn=sale?"sale_id":"purchase_id";
+        return sql.one("""
+            SELECT d.*, t.due_date, c.id AS correction_id,
+                COALESCE(SUM(a.amount),0) AS paid_amount,
+                COALESCE(SUM(CASE WHEN s.occurred_at<>d.occurred_at THEN a.amount ELSE 0 END),0) AS later_paid,
+                MAX(CASE WHEN s.occurred_at=d.occurred_at THEN s.method END) AS payment_method
+            FROM %s d
+            LEFT JOIN financial_titles t ON t.%s=d.id
+            LEFT JOIN allocation_events a ON a.title_id=t.id
+            LEFT JOIN settlements s ON s.id=a.settlement_id
+            LEFT JOIN corrections c ON c.kind=:kind AND c.source_id=d.id
+            WHERE d.id=:id
+            GROUP BY d.id,t.due_date,c.id
+            """.formatted(table,titleColumn),Map.of("kind",sale?"SALE":"PURCHASE","id",id))
+            .switchIfEmpty(Mono.error(Rules.missing("Lançamento não encontrado.")))
+            .doOnNext(document -> {
+                if(document.get("correction_id")!=null) throw Rules.conflict("Este lançamento já foi cancelado ou substituído.");
+                if(Sql.decimal(document,"later_paid").signum()>0)
+                    throw Rules.conflict("Este lançamento tem pagamentos ou recebimentos feitos depois do registro. Use o fluxo de correção para revisar essas baixas.");
+            });
+    }
+
     public Flux<Map<String,Object>> items(boolean sale,long id) {
-        return sql.all("SELECT i.*,p.name AS product_name,l.origin AS lot_origin,l.origin_id AS delivery_id FROM "+(sale?"sale_items":"purchase_items")+" i JOIN products p ON p.id=i.product_id LEFT JOIN stock_movements m ON m."+(sale?"sale_item_id":"purchase_item_id")+"=i.id LEFT JOIN stock_lots l ON l.id=m.lot_id WHERE i."+(sale?"sale_id":"purchase_id")+"=:id ORDER BY i.id",Map.of("id",id));
+        return sql.all("SELECT i.*,p.name AS product_name,l.origin AS lot_origin,l.origin_id AS delivery_id,l.id AS lot_id,COALESCE(l.suggested_price,p.suggested_price) AS suggested_price,p.box_weight_kg AS default_box_weight FROM "+(sale?"sale_items":"purchase_items")+" i JOIN products p ON p.id=i.product_id LEFT JOIN stock_movements m ON m."+(sale?"sale_item_id":"purchase_item_id")+"=i.id LEFT JOIN stock_lots previous ON m.lot_id IS NULL AND previous.product_id=i.product_id AND previous.origin='PREVIOUS' AND previous.origin_id=0 LEFT JOIN stock_lots l ON l.id=COALESCE(m.lot_id,previous.id) WHERE i."+(sale?"sale_id":"purchase_id")+"=:id ORDER BY i.id",Map.of("id",id));
     }
 }

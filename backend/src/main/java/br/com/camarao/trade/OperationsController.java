@@ -1,6 +1,7 @@
 package br.com.camarao.trade;
 
 import br.com.camarao.finance.FinanceService;
+import br.com.camarao.correction.ReplacementCreationService;
 import br.com.camarao.report.ReportService;
 import br.com.camarao.stock.StockOperations;
 import br.com.camarao.shared.*;
@@ -19,13 +20,32 @@ public class OperationsController {
     private final FinanceService finance;
     private final StockOperations stock;
     private final ReportService reports;
-    public OperationsController(TradeService trade,FinanceService finance,StockOperations stock,ReportService reports) {
-        this.trade=trade;this.finance=finance;this.stock=stock;this.reports=reports;
+    private final ReplacementCreationService replacements;
+    public OperationsController(TradeService trade,FinanceService finance,StockOperations stock,ReportService reports,ReplacementCreationService replacements) {
+        this.trade=trade;this.finance=finance;this.stock=stock;this.reports=reports;this.replacements=replacements;
     }
     @GetMapping("/sales") public Mono<PageResult> sales(@RequestParam(defaultValue="1") int page,@RequestParam(defaultValue="20") int size,@RequestParam(defaultValue="") String q,@RequestParam(required=false) LocalDate from,@RequestParam(required=false) LocalDate to) { return trade.list(true,new PageQuery(page,size,q),from,to); }
     @GetMapping("/purchases") public Mono<PageResult> purchases(@RequestParam(defaultValue="1") int page,@RequestParam(defaultValue="20") int size,@RequestParam(defaultValue="") String q,@RequestParam(required=false) LocalDate from,@RequestParam(required=false) LocalDate to) { return trade.list(false,new PageQuery(page,size,q),from,to); }
     @GetMapping("/sales/{id}/items") public Flux<Map<String,Object>> saleItems(@PathVariable long id) { return trade.items(true,id); }
     @GetMapping("/purchases/{id}/items") public Flux<Map<String,Object>> purchaseItems(@PathVariable long id) { return trade.items(false,id); }
+    @GetMapping("/sales/{id}/edit")
+    public Mono<Map<String,Object>> saleEditDetails(@PathVariable long id) { return trade.editDetails(true,id); }
+
+    @GetMapping("/purchases/{id}/edit")
+    public Mono<Map<String,Object>> purchaseEditDetails(@PathVariable long id) { return trade.editDetails(false,id); }
+
+    @PostMapping("/sales/{id}/edit")
+    public Mono<Map<String,Long>> editSale(@PathVariable long id,@RequestHeader("Idempotency-Key") String key,
+        @Valid @RequestBody ReplacementCreationService.TradeEdit edit,Principal actor) {
+        return replacements.editTrade(true,id,key,edit,actor.getName());
+    }
+
+    @PostMapping("/purchases/{id}/edit")
+    public Mono<Map<String,Long>> editPurchase(@PathVariable long id,@RequestHeader("Idempotency-Key") String key,
+        @Valid @RequestBody ReplacementCreationService.TradeEdit edit,Principal actor) {
+        return replacements.editTrade(false,id,key,edit,actor.getName());
+    }
+
     @PostMapping("/sales") public Mono<Map<String,Long>> sale(@RequestHeader("Idempotency-Key") String key,@Valid @RequestBody TradeService.Trade body,Principal actor) {
         return trade.confirm(true,key,body,actor.getName());
     }

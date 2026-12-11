@@ -94,6 +94,8 @@ Para testar especificamente a automação com relógio controlado, Java 21, Mave
 
 Na lista de compras, vendas, despesas, pagamentos ou perdas, localize o registro e clique em **Cancelar**. A mesma janela mostra os efeitos, o valor do estorno automático e o campo de motivo. Clique em **Confirmar cancelamento** para concluir. O ajuste entra na data atual, que precisa estar aberta.
 
+Em **Compras** e **Vendas**, use **Editar** no histórico para abrir o formulário com os dados do lançamento. Ao salvar, o sistema estorna o original e vincula a versão corrigida, com data do dia aberto. Fechamentos já preservados mantêm seu conteúdo. Dependências posteriores no estoque ou baixas financeiras posteriores exigem revisão pelo fluxo de correção.
+
 Cancelar uma compra, venda ou despesa estorna automaticamente os valores já pagos ou recebidos e cancela o saldo pendente. Se um pagamento abranger outras contas, somente a parte do documento cancelado é estornada. O registro financeiro mostra o valor estornado e permite cancelar separadamente apenas o valor restante. Quando houver movimentos de estoque posteriores, a janela ainda orienta a sequência necessária para preservar o custo médio.
 
 Para registrar os dados corretos depois de cancelar, clique em **Registrar dados corretos**. O formulário abre na tela de origem e o vínculo é feito automaticamente ao salvar. Para pagamentos, selecione a conta no Financeiro. A criação e o vínculo são confirmados juntos. Em **Resultados → Correções**, consulte o histórico e retome esse fluxo pelo botão **Ver cancelamento**. Esta versão trata erros de registro; devoluções reais de mercadoria e reembolsos ainda exigem um fluxo próprio.

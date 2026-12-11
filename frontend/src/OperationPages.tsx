@@ -5,13 +5,21 @@ import type { QuantityDraft } from './boxes';
 import { CorrectionAction } from './Corrections';
 import { useReplacementForm } from './postingFlow';
 import { Kpi } from './FinancePages';
-import { useState } from 'react';
+import { useContext, useState } from 'react';
 import { Pager, RemoteSelect, SearchBox, usePagedResource } from './Pagination';
 import * as api from './api';
-import type { Expense, Movement, Partner, Product, Trade, TradeItem } from './types';
-import { Empty, Field, Icon, MethodField, Modal, MutationForm, Panel, Status, date, kg, money, text, today } from './ui';
+import type { Expense, Movement, Num, Partner, Product, Trade, TradeItem } from './types';
+import { ClosedDayContext, Empty, Field, Icon, MethodField, Modal, MutationForm, Panel, Status, date, kg, money, text, today, useResource } from './ui';
 
-interface DraftItem extends QuantityDraft { lotId?:string; suggestedPrice?:string; row: string; productId: string; quantity: string; unitPrice: string; product?: Product }
+interface TradeEditDetails {
+  document: {
+    customer_id?: number; supplier_id?: number; paid_amount: Num; payment_method?: string;
+    due_date?: string; discount_amount?: Num; occurred_at: string;
+  };
+  items: TradeItem[];
+}
+
+interface DraftItem extends QuantityDraft { original?: TradeItem; lotId?:string; suggestedPrice?:string; row: string; productId: string; quantity: string; unitPrice: string; product?: Product }
 export function TradesPage({ sale, revision, saved }: { sale: boolean; revision: number; saved: () => void }) {
   const path = '/api/v1/' + (sale ? 'sales' : 'purchases');
   const [period,setPeriod] = useState(() => ({from:today().slice(0,7)+'-01',to:today()}));
@@ -20,6 +28,8 @@ export function TradesPage({ sale, revision, saved }: { sale: boolean; revision:
   const records = usePagedResource<Trade>(path+'?'+new URLSearchParams(period), revision);
   const totals = records.data?.summary;
   const [creating, setCreating] = useState(false);
+  const [editing, setEditing] = useState<Trade | null>(null);
+  const closedDay = useContext(ClosedDayContext);
   const closeCreation = useReplacementForm(sale ? 'SALE' : 'PURCHASE',setCreating);
   const [detail, setDetail] = useState<{ title: string; items: TradeItem[]; document: Trade } | null>(null); const [detailError, setDetailError] = useState('');
   async function inspect(row: Trade) { setDetailError(''); try { const items = await api.get<TradeItem[]>(`${path}/${row.id}/items`); setDetail({ document: row, title: `${sale ? 'Venda' : 'Compra'} #${row.id} · ${row.party_name}`, items }); } catch (e) { setDetailError((e as Error).message); } }
@@ -48,30 +58,60 @@ export function TradesPage({ sale, revision, saved }: { sale: boolean; revision:
         hint={kg(totals.reversed_quantity)+' estornados'} />
       {sale && <Kpi label="Descontos no período" value={money(totals.discount_amount)} hint="Descontos concedidos, após estornos" />}
     </div><p className="subtle">Totais de {date(period.from)} a {date(period.to)}, no horário da Bahia. A busca também filtra os totais. Estornos entram na data da correção, inclusive quando o original é de outro período. O histórico abaixo lista os documentos emitidos no intervalo.</p></>}
-<div className="toolbar"><SearchBox label={sale ? "Buscar vendas" : "Buscar compras"} value={records.query} change={records.setQuery} placeholder="Buscar por pessoa ou número" /><button className="button primary" onClick={() => setCreating(true)}><Icon name="plus" />Nova {sale ? 'venda' : 'compra'}</button></div><Status loading={records.loading} error={records.error || detailError} /><Panel title={sale ? 'Histórico de vendas' : 'Histórico de compras'} hint={`${records.data?.total || 0} lançamentos encontrados`}>{!records.items.length ? <Empty /> : <div className="table-wrap"><table><thead><tr><th>Registro</th><th>{sale ? 'Cliente' : 'Fornecedor'}</th><th>Quantidade</th>{sale && <><th>Subtotal</th><th>Desconto</th></>}<th>Total</th><th>Situação</th><th /></tr></thead><tbody>{records.items.map(row => <tr key={row.id}><td><strong>#{String(row.id).padStart(4, '0')}</strong><small>{date(row.occurred_at)}</small></td><td>{row.party_name}</td><td>{kg(row.quantity)}</td>{sale && <><td>{money(row.gross_total ?? row.total)}</td><td>{money(row.discount_amount || 0)}</td></>}<td><strong>{money(row.total)}</strong></td><td><span className={"badge " + (row.correction_id ? "gray" : "green")}>{row.correction_id ? "Cancelada" : "Confirmada"}</span></td><td><button className="text-button" onClick={() => void inspect(row)}>Ver itens</button><CorrectionAction kind={sale ? "SALE" : "PURCHASE"} id={row.id} cancelled={!!row.correction_id} /></td></tr>)}</tbody></table></div>}<Pager label={sale ? "Vendas" : "Compras"} data={records.data} loading={records.loading} changePage={records.setPage} changeSize={records.setSize} /></Panel>
+<div className="toolbar"><SearchBox label={sale ? "Buscar vendas" : "Buscar compras"} value={records.query} change={records.setQuery} placeholder="Buscar por pessoa ou número" /><button className="button primary" onClick={() => setCreating(true)}><Icon name="plus" />Nova {sale ? 'venda' : 'compra'}</button></div><Status loading={records.loading} error={records.error || detailError} /><Panel title={sale ? 'Histórico de vendas' : 'Histórico de compras'} hint={`${records.data?.total || 0} lançamentos encontrados`}>{!records.items.length ? <Empty /> : <div className="table-wrap"><table><thead><tr><th>Registro</th><th>{sale ? 'Cliente' : 'Fornecedor'}</th><th>Quantidade</th>{sale && <><th>Subtotal</th><th>Desconto</th></>}<th>Total</th><th>Situação</th><th /></tr></thead><tbody>{records.items.map(row => <tr key={row.id}><td><strong>#{String(row.id).padStart(4, '0')}</strong><small>{date(row.occurred_at)}</small></td><td>{row.party_name}</td><td>{kg(row.quantity)}</td>{sale && <><td>{money(row.gross_total ?? row.total)}</td><td>{money(row.discount_amount || 0)}</td></>}<td><strong>{money(row.total)}</strong></td><td><span className={"badge " + (row.correction_id ? "gray" : "green")}>{row.replacement_id ? "Substituída por #"+row.replacement_id : row.correction_id ? "Cancelada" : "Confirmada"}</span></td><td><button className="text-button" onClick={() => void inspect(row)}>Ver itens</button>{!row.correction_id && <button className="text-button" disabled={closedDay} onClick={() => setEditing(row)}>Editar</button>}<CorrectionAction kind={sale ? "SALE" : "PURCHASE"} id={row.id} cancelled={!!row.correction_id} /></td></tr>)}</tbody></table></div>}<Pager label={sale ? "Vendas" : "Compras"} data={records.data} loading={records.loading} changePage={records.setPage} changeSize={records.setSize} /></Panel>
     {creating && <Modal title={'Nova ' + (sale ? 'venda' : 'compra')} close={closeCreation}><TradeForm sale={sale} path={path} revision={revision} done={() => { setCreating(false); saved(); }} /></Modal>}
+    {editing && <Modal title={`Editar ${sale ? 'venda' : 'compra'} #${editing.id}`} close={() => setEditing(null)}>
+      <TradeEditor sale={sale} path={`${path}/${editing.id}/edit`} partyName={editing.party_name} revision={revision}
+        done={() => { setEditing(null); saved(); }} />
+    </Modal>}
     {detail && <Modal title={detail.title} close={() => setDetail(null)}>{sale && <div className="document-totals"><span>Subtotal <strong>{money(detail.document.gross_total ?? detail.document.total)}</strong></span><span>Desconto <strong>{money(detail.document.discount_amount || 0)}</strong></span><span>Total da venda <strong>{money(detail.document.total)}</strong></span></div>}<div className="table-wrap"><table><thead><tr><th>Produto</th><th>Quantidade</th><th>Preço / kg</th><th>{sale ? "Subtotal do item" : "Total"}</th></tr></thead><tbody>{detail.items.map(i => <tr key={i.id}><td>{i.product_name}{i.lot_origin && <small>{i.lot_origin==='PURCHASE'?'Entrega #'+i.delivery_id:i.lot_origin==='PROCESS'?'Beneficiamento #'+i.delivery_id:i.lot_origin==='OPENING'?'Saldo inicial':'Saldo anterior'}</small>}</td><td>{kg(i.quantity)}{i.box_count && <small>{Number(i.box_count).toLocaleString('pt-BR', {maximumFractionDigits:3})} caixa(s) de {kg(i.box_weight_kg)}</small>}</td><td>{money(i.unit_price)}</td><td>{money(i.total)}</td></tr>)}</tbody></table></div></Modal>}</>;
 }
 
-function TradeForm({ sale, path, revision, done }: { sale: boolean; path: string; revision: number; done: () => void }) {
+function TradeEditor({ sale, path, partyName, revision, done }: {
+  sale: boolean; path: string; partyName: string; revision: number; done: () => void;
+}) {
+  const details = useResource<TradeEditDetails>(path, revision);
+  if (details.error || !details.data) return <Status loading={details.loading} error={details.error} />;
+  return <TradeForm sale={sale} path={path} revision={revision} done={done} initial={details.data} partyName={partyName} />;
+}
+
+function TradeForm({ sale, path, revision, done, initial, partyName }: {
+  sale: boolean; path: string; revision: number; done: () => void; initial?: TradeEditDetails; partyName?: string;
+}) {
   const blank = (): DraftItem => ({ row: crypto.randomUUID(), productId: '', quantity: '', unit: 'KG', boxWeight: '15', unitPrice: '' });
-  const [items, setItems] = useState<DraftItem[]>([blank()]); const [paymentMode, setPaymentMode] = useState('full');
-  const [party, setParty] = useState(''); const [discount, setDiscount] = useState('0');
+  const [items, setItems] = useState<DraftItem[]>(() => initial ? initial.items.map(original => ({
+    row: String(original.id), original, productId: String(original.product_id),
+    quantity: String(original.box_count ?? original.quantity), unit: original.box_count ? 'BOX' : 'KG',
+    boxWeight: String(original.box_weight_kg ?? original.default_box_weight), unitPrice: String(original.unit_price),
+    lotId: original.lot_id ? String(original.lot_id) : '', suggestedPrice: String(original.suggested_price),
+  })) : [blank()]);
+  const priorPayment = Number(initial?.document.paid_amount ?? 0);
+  const [paymentMode, setPaymentMode] = useState(initial ? (priorPayment > 0 ? 'partial' : 'none') : 'full');
+  const originalParty = initial?.document[sale ? 'customer_id' : 'supplier_id'];
+  const [party, setParty] = useState(originalParty ? String(originalParty) : '');
+  const [discount, setDiscount] = useState(String(initial?.document.discount_amount ?? 0));
   const subtotal = items.reduce((sum, i) => sum + Math.round((Number(quantityKg(i)) * Number(i.unitPrice) + Number.EPSILON) * 100) / 100, 0);
   const total = subtotal - (sale ? Number(discount || 0) : 0);
   function change(row: string, field: keyof DraftItem, value: string) {
     setItems(previous => previous.map(i => i.row === row ? { ...i, [field]: value } : i));
   }
   const canSave = (!sale || !!party) && items.every(i => !!i.productId && (!sale || !!i.lotId) && !!quantityKg(i)) && subtotal > 0 && total >= 0 && Number(discount || 0) >= 0;
-  return <MutationForm path={path} button={'Confirmar ' + (sale ? 'venda' : 'compra')} valid={canSave} done={done} build={d => ({ partyId: party ? Number(party) : null, items: items.map(i => ({ productId: Number(i.productId), quantity: quantityKg(i), unitPrice: i.unitPrice, lotId:sale?Number(i.lotId):undefined, suggestedPrice:sale?undefined:i.suggestedPrice, boxCount: i.unit === 'BOX' ? i.quantity : undefined, boxWeightKg: i.unit === 'BOX' ? i.boxWeight : undefined })), discountAmount: sale ? discount || '0' : undefined, paidAmount: paymentMode === 'partial' && total > 0 ? text(d, 'paid') : '0', payInFull: paymentMode === 'full', method: text(d, 'method'), dueDate: text(d, 'due') })}>
-    <RemoteSelect<Partner> path={'/api/v1/' + (sale ? 'customers' : 'suppliers') + '?activeOnly=true'} label={sale ? 'Cliente' : 'Fornecedor (opcional)'} name="party" value={party} onSelect={p => setParty(p ? String(p.id) : '')} required={sale} revision={revision} />
+  function tradePayload(d: FormData) { return { partyId: party ? Number(party) : null, items: items.map(i => ({ productId: Number(i.productId), quantity: quantityKg(i), unitPrice: i.unitPrice, lotId:sale?Number(i.lotId):undefined, suggestedPrice:sale?undefined:i.suggestedPrice, boxCount: i.unit === 'BOX' ? i.quantity : undefined, boxWeightKg: i.unit === 'BOX' ? i.boxWeight : undefined })), discountAmount: sale ? discount || '0' : undefined, paidAmount: paymentMode === 'partial' && total > 0 ? text(d, 'paid') : '0', payInFull: paymentMode === 'full', method: text(d, 'method'), dueDate: text(d, 'due') }; }
+  return <MutationForm path={path} button={initial ? 'Salvar alterações' : 'Confirmar ' + (sale ? 'venda' : 'compra')}
+    valid={canSave} done={done} build={d => initial ? { reason: text(d, 'reason'), trade: tradePayload(d) } : tradePayload(d)}>
+    {initial && <p className="alert info">Ao salvar, o sistema estorna o registro original e lança a versão corrigida na data de hoje, com o estoque e o pagamento informados abaixo.</p>}
+    <RemoteSelect<Partner> path={'/api/v1/' + (sale ? 'customers' : 'suppliers') + '?activeOnly=true'} label={sale ? 'Cliente' : 'Fornecedor (opcional)'} name="party" value={party} initialOption={originalParty && partyName ? {id:originalParty,name:partyName} : undefined} onSelect={p => setParty(p ? String(p.id) : '')} required={sale} revision={revision} />
     <div className="form-section-heading"><h3>Itens da {sale ? 'venda' : 'compra'}</h3><button className="text-button" type="button" onClick={() => setItems(i => [...i, blank()])} disabled={items.length >= 100}><Icon name="plus" size={15} />Adicionar item</button></div>
     {sale && <p className="subtle">Para vender de duas entregas, use Adicionar item e selecione o segundo lote.</p>}
-    {items.map((item, index) => { const product = item.product; return <div className="draft-item" key={item.row}><div className="item-index">{String(index + 1).padStart(2, '0')}</div><div className="item-fields"><RemoteSelect<Product> path="/api/v1/products?activeOnly=true" label="Produto" value={item.productId} revision={revision} autoFirst onSelect={p => setItems(previous => previous.map(i => i.row === item.row ? { ...i, product: p, lotId:"", suggestedPrice:String(p?.suggested_price || ""), productId: p ? String(p.id) : "", boxWeight: String(p?.box_weight_kg || 15), quantity: "", unitPrice: sale ? String(p?.suggested_price || "") : i.unitPrice } : i))} />{sale && item.productId && <LotSelect product={item.productId} revision={revision} value={item.lotId||''} onSelect={(lotId,unitPrice)=>setItems(prev=>prev.map(i=>i.row===item.row?{...i,lotId,unitPrice}:i))}/>}
+    {items.map((item, index) => { const product = item.product; const original = item.original; return <div className="draft-item" key={item.row}><div className="item-index">{String(index + 1).padStart(2, '0')}</div><div className="item-fields"><RemoteSelect<Product> path="/api/v1/products?activeOnly=true" label="Produto" value={item.productId} initialOption={original && {id:original.product_id,name:original.product_name}} revision={revision} autoFirst onSelect={p => setItems(previous => previous.map(i => i.row === item.row ? { ...i, product: p, lotId:"", suggestedPrice:String(p?.suggested_price || ""), productId: p ? String(p.id) : "", boxWeight: String(p?.box_weight_kg || 15), quantity: "", unitPrice: sale ? String(p?.suggested_price || "") : i.unitPrice } : i))} />{sale && item.productId && <LotSelect product={item.productId} revision={revision} value={item.lotId||''} original={original?.lot_id && String(original.product_id)===item.productId ? {
+        id:original.lot_id, origin:original.lot_origin ?? 'PREVIOUS', origin_id:original.delivery_id ?? 0,
+        quantity:Number(original.quantity), suggested_price:Number(original.suggested_price),
+      } : undefined} onSelect={(lotId,unitPrice)=>setItems(prev=>prev.map(i=>i.row===item.row?{...i,lotId,unitPrice}:i))}/>}
       {!sale && item.productId && <Field label="Venda sugerida do lote (R$/kg)"><input required type="number" min="0.000001" step="0.000001" value={item.suggestedPrice||''} onChange={e=>change(item.row,'suggestedPrice',e.target.value)}/></Field>}
       <QuantityFields value={item} change={patch => setItems(previous => previous.map(i => i.row === item.row ? {...i,...patch} : i))} hint={sale && product ? 'Disponível: ' + kg(product.quantity) : undefined}/><div className="form-grid"><Field label={(sale ? 'Preço' : 'Custo') + ' / kg (R$)'}><input type="number" required min="0.000001" step="0.000001" value={item.unitPrice} onChange={e => change(item.row, 'unitPrice', e.target.value)} /></Field>{item.unit === 'BOX' && Number(item.boxWeight)>0 && <p className="subtle">{sale ? 'Preço' : 'Custo'} por caixa: <strong>{money(Number(item.boxWeight)*Number(item.unitPrice))}</strong></p>}</div></div><button type="button" className="icon-button" disabled={items.length === 1} aria-label={'Remover item ' + (index + 1)} onClick={() => setItems(i => i.filter(x => x.row !== item.row))}><Icon name="close" size={17} /></button></div>; })}
-    {sale && <><div className="subtotal-line"><span>Subtotal dos itens</span><strong>{money(subtotal)}</strong></div><Field label="Desconto (R$)" hint="Desconto em reais aplicado ao total da venda."><input type="number" name="discount" min="0" max={subtotal} step="0.01" value={discount} onChange={e => setDiscount(e.target.value)} required /></Field></>}<div className="trade-total"><span>{sale ? "Total com desconto (estimativa)" : "Total estimado"}</span><strong>{money(total)}</strong></div><div className="form-grid"><Field label="Condição de pagamento"><select value={paymentMode} onChange={e => setPaymentMode(e.target.value)}><option value="full">{sale ? 'Receber' : 'Pagar'} tudo agora</option><option value="partial" disabled={total <= 0}>{sale ? 'Receber' : 'Pagar'} uma parte</option><option value="none">{sale ? 'Fiado — receber depois' : 'A prazo — pagar depois'}</option></select></Field><MethodField /></div>
-    <div className="form-grid">{paymentMode === 'partial' && total > 0 && <Field label={(sale ? 'Recebido' : 'Pago') + ' agora (R$)'}><input name="paid" type="number" min="0.01" max={total} step="0.01" required /></Field>}<Field label="Vencimento da conta"><input name="due" type="date" required defaultValue={today()} /></Field></div>{sale && total === 0 && <p className="alert info">Desconto integral: a venda movimenta o estoque e registra o custo, sem gerar cobrança ou recebimento.</p>}<p className="alert info">{sale ? 'Confirmar registra a entrega, baixa o estoque e cria a conta do cliente. O valor não recebido fica em aberto.' : 'Confirmar registra o recebimento dos quilos, atualiza o custo médio e cria a conta do fornecedor.'}</p>
+    {sale && <><div className="subtotal-line"><span>Subtotal dos itens</span><strong>{money(subtotal)}</strong></div><Field label="Desconto (R$)" hint="Desconto em reais aplicado ao total da venda."><input type="number" name="discount" min="0" max={subtotal} step="0.01" value={discount} onChange={e => setDiscount(e.target.value)} required /></Field></>}<div className="trade-total"><span>{sale ? "Total com desconto (estimativa)" : "Total estimado"}</span><strong>{money(total)}</strong></div><div className="form-grid"><Field label="Condição de pagamento"><select value={paymentMode} onChange={e => setPaymentMode(e.target.value)}><option value="full">{sale ? 'Receber' : 'Pagar'} tudo agora</option><option value="partial" disabled={total <= 0}>{sale ? 'Receber' : 'Pagar'} uma parte</option><option value="none">{sale ? 'Fiado — receber depois' : 'A prazo — pagar depois'}</option></select></Field><MethodField initial={initial?.document.payment_method} /></div>
+    <div className="form-grid">{paymentMode === 'partial' && total > 0 && <Field label={(sale ? 'Recebido' : 'Pago') + ' agora (R$)'}><input name="paid" type="number" min="0.01" max={total} step="0.01" required defaultValue={priorPayment || undefined} /></Field>}<Field label="Vencimento da conta"><input name="due" type="date" required defaultValue={initial?.document.due_date || today()} /></Field></div>{sale && total === 0 && <p className="alert info">Desconto integral: a venda movimenta o estoque e registra o custo, sem gerar cobrança ou recebimento.</p>}<p className="alert info">{sale ? 'Confirmar registra a entrega, baixa o estoque e cria a conta do cliente. O valor não recebido fica em aberto.' : 'Confirmar registra o recebimento dos quilos, atualiza o custo médio e cria a conta do fornecedor.'}</p>
+    {initial && <Field label="Motivo da edição"><textarea name="reason" required minLength={5} maxLength={500} rows={2} /></Field>}
   </MutationForm>;
 }
 

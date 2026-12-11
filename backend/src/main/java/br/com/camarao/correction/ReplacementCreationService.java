@@ -7,7 +7,9 @@ import br.com.camarao.finance.FinanceService;
 import br.com.camarao.stock.StockOperations;
 import br.com.camarao.stock.ProcessingService;
 import com.fasterxml.jackson.databind.*;
+import jakarta.validation.Valid;
 import jakarta.validation.Validator;
+import jakarta.validation.constraints.*;
 import java.util.Map;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -38,6 +40,20 @@ public class ReplacementCreationService {
         this.processing=processing;
         this.mapper=mapper;
         this.validator=validator;
+    }
+
+    public record TradeEdit(@NotBlank @Size(min=5,max=500) String reason, @NotNull @Valid TradeService.Trade trade) {}
+
+    @Transactional
+    public Mono<Map<String,Long>> editTrade(boolean sale,long id,String key,TradeEdit edit,String actor) {
+        var kind=sale?CorrectionService.Kind.SALE:CorrectionService.Kind.PURCHASE;
+        return idempotency.run(key,"TRADE_EDIT",Map.of("kind",kind,"id",id,"edit",edit),actor,() ->
+            periods.requireOpenDay().then(trades.editableTrade(sale,id))
+                .then(Mono.defer(() -> corrections.cancel(ClosingService.sha256("edit-cancel:"+key),kind,id,
+                    new CorrectionService.Request(edit.reason()),actor)))
+                .flatMap(cancelled -> trades.confirm(sale,ClosingService.sha256("edit-trade:"+key),edit.trade(),actor)
+                    .flatMap(created -> corrections.link(ClosingService.sha256("edit-link:"+key),cancelled.get("id"),
+                        new CorrectionService.Replacement(created.get("id")),actor).thenReturn(created.get("id")))));
     }
 
     @Transactional

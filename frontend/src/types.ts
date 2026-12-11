@@ -10,6 +10,6 @@ export interface Movement { event_key?: string; correction_id?: number; cancelle
 export interface Expense { correction_id?: number; id: number; category: string; description: string; total: Num; occurred_at: string }
 export interface Report { from: string; to: string; metrics: Record<string, Num>; stock: { id: number; name: string; quantity: Num; stock_value: Num }[] }
 export interface PeriodStatus { date: string; closed: boolean; closureId?: number; automaticClosingPending?: boolean }
-export interface Closure { id: number; date_from: string; date_to: string; timezone: string; closed_at: string; closed_by: string; note: string; schema_version: number; snapshot_sha256: string }
+export interface Closure { reopened_at?: string; reopened_by?: string; reopen_reason?: string; id: number; date_from: string; date_to: string; timezone: string; closed_at: string; closed_by: string; note: string; schema_version: number; snapshot_sha256: string }
 export interface SnapshotRecord { [key: string]: string | number | null }
 export interface ClosingDetail { metadata: Closure; snapshot: { schemaVersion: number; from: string; to: string; timezone: string; closedAt: string; closedBy: string; note: string; report: Report; records: Record<string, SnapshotRecord[]> } }

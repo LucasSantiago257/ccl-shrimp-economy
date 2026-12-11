@@ -25,8 +25,10 @@ public class AutomaticClosingService {
                 Mono<Long> initialize=state.get("next_date")==null ? advance(day) : Mono.just(0L);
                 return initialize.then(Mono.defer(() -> {
                     if(day.isAfter(ClosingSchedule.dueThrough(now))) return Mono.empty();
-                    return sql.one("SELECT id,date_to FROM period_closures WHERE date_from<=:day AND date_to>=:day LIMIT 1 FOR SHARE",Map.of("day",day))
+                    return sql.one("SELECT id,date_to FROM active_period_closures WHERE date_from<=:day AND date_to>=:day LIMIT 1",Map.of("day",day))
                         .flatMap(existing -> advance(((LocalDate)existing.get("date_to")).plusDays(1)).thenReturn(new Result(day,Sql.id(existing,"id"),false)))
+                        .switchIfEmpty(Mono.defer(() -> periods.reopened(day)
+                            .flatMap(reopened -> advance(day.plusDays(1)).thenReturn(new Result(day,Sql.id(reopened,"id"),false)))))
                         .switchIfEmpty(Mono.defer(() -> closings.capture(new ClosingService.ClosePeriod(day,day,"Fechamento diário automático às 23h59 (America/Bahia)."),ACTOR,now)
                             .flatMap(id -> advance(day.plusDays(1)).thenReturn(new Result(day,id,true)))));
                 }));

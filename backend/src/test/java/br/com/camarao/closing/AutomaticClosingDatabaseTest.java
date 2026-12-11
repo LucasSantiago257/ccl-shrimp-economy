@@ -85,5 +85,25 @@ class AutomaticClosingDatabaseTest {
         assertThat(closings.json(id).block()).isEqualTo(original);
         assertThat(sql.one("SELECT snapshot_sha256 FROM period_closures WHERE id=:id",Map.of("id",id)).block().get("snapshot_sha256")).isEqualTo(ClosingService.sha256(original));
         assertThat(Sql.id(sql.one("SELECT COUNT(*) total FROM expenses",Map.of()).block(),"total")).isEqualTo(2);
+
+        var day=first.plusDays(8);
+        var period=new ClosingService.ClosePeriod(day,day,"Antes da reabertura");
+        at(8,"23:58:00");
+        long closed=closings.close(UUID.randomUUID().toString(),period,"test").block().get("id");
+        String saved=closings.json(closed).block();
+        assertThatThrownBy(() -> expense().block()).hasMessageContaining("está fechado");
+        at(8,"23:59:00");
+        String reopenKey=UUID.randomUUID().toString();
+        var request=new ClosingService.ReopenPeriod("Registrar a despesa final");
+        assertThat(closings.reopen(reopenKey,closed,request,"test").block()).containsEntry("id",closed);
+        assertThat(closings.reopen(reopenKey,closed,request,"test").block()).containsEntry("id",closed);
+        assertThat(closings.status().block()).containsEntry("closed",false).containsEntry("reopened",true);
+        assertThat(automatic.closeNextDueDay().block().created()).isFalse();
+        assertThat(cursor()).isEqualTo(day.plusDays(1));
+        expense().block();
+        long reclosed=closings.close(UUID.randomUUID().toString(),period,"test").block().get("id");
+        assertThat(reclosed).isNotEqualTo(closed);
+        assertThat(closings.json(closed).block()).isEqualTo(saved);
+        assertThat(closings.status().block()).containsEntry("closureId",reclosed);
     }
 }

@@ -24,6 +24,11 @@ public class ClosingController {
             .header(HttpHeaders.CONTENT_DISPOSITION,"attachment; filename=mare-fechamento-"+id+".csv")
             .header(HttpHeaders.CACHE_CONTROL,"no-store").body(csv.render(json).getBytes(StandardCharsets.UTF_8)));
     }
+    @PostMapping("/{id}/reopen")
+    public Mono<Map<String,Long>> reopen(@PathVariable long id,@RequestHeader("Idempotency-Key") String key,
+        @Valid @RequestBody ClosingService.ReopenPeriod request,Principal actor) {
+        return service.reopen(key,id,request,actor.getName());
+    }
     @PostMapping public Mono<Map<String,Long>> close(@RequestHeader("Idempotency-Key") String key,@Valid @RequestBody ClosingService.ClosePeriod period,Principal actor) {
         return service.close(key,period,actor.getName());
     }

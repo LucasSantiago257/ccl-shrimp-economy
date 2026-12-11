@@ -17,6 +17,7 @@ import reactor.core.publisher.Mono;
 @Service
 public class ClosingService {
     public record ClosePeriod(@NotNull LocalDate from,@NotNull LocalDate to,@NotNull @Size(max=500) String note) {}
+    public record ReopenPeriod(@NotBlank @Size(min=5,max=500) String reason) {}
     private final Sql sql;
     private final PeriodGuard periods;
     private final Idempotency idempotency;
@@ -31,11 +32,26 @@ public class ClosingService {
         return idempotency.run(key,"CLOSING",period,actor,() -> periods.lock().flatMap(now -> {
             LocalDate today=now.atOffset(ZoneOffset.UTC).atZoneSameInstant(Rules.ZONE).toLocalDate();
             Rules.require(!period.to().isAfter(today),"Não é possível fechar datas futuras.");
-            return sql.one("SELECT id FROM period_closures WHERE date_from<=:to AND date_to>=:from LIMIT 1 FOR SHARE",Map.of("from",period.from(),"to",period.to()))
+            return sql.one("SELECT id FROM active_period_closures WHERE date_from<=:to AND date_to>=:from LIMIT 1",Map.of("from",period.from(),"to",period.to()))
                 .flatMap(row -> Mono.<Long>error(Rules.conflict("O intervalo contém datas já fechadas. Consulte o snapshot existente ou escolha outro intervalo.")))
                 .switchIfEmpty(Mono.defer(() -> capture(period,actor,now)));
         }));
     }
+    @Transactional
+    public Mono<Map<String,Long>> reopen(String key,long id,ReopenPeriod request,String actor) {
+        String reason=request.reason().trim();
+        Rules.require(reason.length()>=5,"Informe um motivo com pelo menos cinco caracteres.");
+        return idempotency.run(key,"REOPEN_CLOSING",Map.of("id",id,"reason",reason),actor,() ->
+            periods.lock().flatMap(now ->
+                sql.one("SELECT c.id,r.closure_id AS reopened FROM period_closures c LEFT JOIN period_reopenings r ON r.closure_id=c.id WHERE c.id=:id",Map.of("id",id))
+                    .switchIfEmpty(Mono.error(Rules.missing("Fechamento não encontrado.")))
+                    .flatMap(row -> {
+                        if(row.get("reopened")!=null) return Mono.error(Rules.conflict("Este fechamento já foi reaberto."));
+                        return sql.update("INSERT INTO period_reopenings(closure_id,reopened_at,reopened_by,reason) VALUES(:id,:at,:actor,:reason)",
+                            Map.of("id",id,"at",now,"actor",actor,"reason",reason)).thenReturn(id);
+                    })));
+    }
+
     // Caller holds the business guard in the same transaction, including automatic closings.
     Mono<Long> capture(ClosePeriod period,String actor,LocalDateTime now) {
         return reports.report(period.from(),period.to()).flatMap(report -> records(period).flatMap(records -> {
@@ -85,15 +101,17 @@ public class ClosingService {
             });
     }
     public Mono<PageResult> list(PageQuery page) {
-        return sql.page("SELECT id,date_from,date_to,timezone,closed_at,closed_by,note,schema_version,snapshot_sha256 FROM period_closures WHERE closed_by LIKE :q ESCAPE '!' OR note LIKE :q ESCAPE '!' OR CAST(id AS CHAR) LIKE :q ESCAPE '!' OR CAST(date_from AS CHAR) LIKE :q ESCAPE '!' OR CAST(date_to AS CHAR) LIKE :q ESCAPE '!'",
-            "date_to DESC,id DESC",Map.of("q",page.like()),page);
+        return sql.page("SELECT c.id,c.date_from,c.date_to,c.timezone,c.closed_at,c.closed_by,c.note,c.schema_version,c.snapshot_sha256,r.reopened_at,r.reopened_by,r.reason AS reopen_reason FROM period_closures c LEFT JOIN period_reopenings r ON r.closure_id=c.id WHERE c.closed_by LIKE :q ESCAPE '!' OR c.note LIKE :q ESCAPE '!' OR CAST(c.id AS CHAR) LIKE :q ESCAPE '!' OR CAST(c.date_from AS CHAR) LIKE :q ESCAPE '!' OR CAST(c.date_to AS CHAR) LIKE :q ESCAPE '!'",
+            "c.date_to DESC,c.id DESC",Map.of("q",page.like()),page);
     }
     public Mono<Map<String,Object>> status() {
         return Mono.defer(() -> {
         var now=periods.now(); var day=ClosingSchedule.day(now);
-        return sql.one("SELECT id,date_from,date_to,closed_by FROM period_closures WHERE date_from<=:day AND date_to>=:day LIMIT 1",Map.of("day",day))
+        return sql.one("SELECT id,date_from,date_to,closed_by FROM active_period_closures WHERE date_from<=:day AND date_to>=:day LIMIT 1",Map.of("day",day))
             .map(row -> Map.<String,Object>of("date",day,"closed",true,"closureId",row.get("id"),"from",row.get("date_from"),"to",row.get("date_to"),"closedBy",row.get("closed_by")))
-            .defaultIfEmpty(Map.of("date",day,"closed",ClosingSchedule.reachedCutoff(now),"automaticClosingPending",ClosingSchedule.reachedCutoff(now)));
+            .switchIfEmpty(Mono.defer(() -> periods.reopened(day)
+                .map(row -> Map.<String,Object>of("date",day,"closed",false,"reopened",true))
+                .defaultIfEmpty(Map.of("date",day,"closed",ClosingSchedule.reachedCutoff(now),"automaticClosingPending",ClosingSchedule.reachedCutoff(now)))));
         });
     }
     public Mono<Map<String,Object>> detail(long id) {
@@ -105,7 +123,7 @@ public class ClosingService {
     }
     public Mono<String> json(long id) { return stored(id).map(row -> (String)row.get("snapshot_json")); }
     private Mono<Map<String,Object>> stored(long id) {
-        return sql.one("SELECT * FROM period_closures WHERE id=:id",Map.of("id",id))
+        return sql.one("SELECT c.*,r.reopened_at,r.reopened_by,r.reason AS reopen_reason FROM period_closures c LEFT JOIN period_reopenings r ON r.closure_id=c.id WHERE c.id=:id",Map.of("id",id))
             .switchIfEmpty(Mono.error(Rules.missing("Fechamento não encontrado.")))
             .doOnNext(row -> {
                 if(!sha256((String)row.get("snapshot_json")).equals(row.get("snapshot_sha256")))

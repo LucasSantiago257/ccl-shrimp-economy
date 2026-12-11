@@ -50,7 +50,7 @@ Para parar sem apagar o banco:
 6. Em Financeiro → A receber, registre os pagamentos posteriores; também é possível pelo extrato do cliente.
 7. Registre despesas operacionais e perdas de produto.
 8. Consulte Fechamento por período e exporte CSV ou imprima.
-9. O dia fecha automaticamente às **23h59, no horário da Bahia**. Para encerrar antes, use **Fechar dia de hoje**. Para outras datas, escolha o intervalo e use **Fechar intervalo selecionado**. No fechamento manual, confira os dados e confirme o bloqueio definitivo.
+9. O dia fecha automaticamente às **23h59, no horário da Bahia**. Para encerrar antes, use **Fechar dia de hoje**. Para outras datas, escolha o intervalo e use **Fechar intervalo selecionado**. No fechamento manual, confira os dados e confirme o bloqueio. Para liberar o dia novamente, use **Reabrir período** na lista de fechamentos.
 
 O painel apresenta os totais de **Vendas a receber** e **Compras a pagar**, além de até cinco pendências por categoria. Compras a pagar não incluem despesas operacionais. Compras sem fornecedor são identificadas pelo número da compra, inclusive no financeiro.
 
@@ -82,7 +82,7 @@ A tela dos snapshots pagina os registros preservados para leitura; o download CS
 - Todas as compras, vendas, despesas, perdas, recebimentos e pagamentos nas datas fechadas ficam bloqueados, inclusive por requisições diretas à API ou outros acessos à mesma empresa.
 - O fechamento e os lançamentos compartilham um bloqueio transacional. Uma operação concorrente entra inteira no snapshot se confirmar antes; se chegar depois, é recusada. O próximo dia fora do intervalo fechado fica aberto automaticamente.
 - Datas futuras e intervalos sobrepostos são rejeitados. Não existe edição, exclusão ou reabertura de fechamentos. Triggers rejeitam UPDATE/DELETE no MySQL.
-- **Fechamentos preservados** permite visualizar os registros e baixar o CSV completo do registro preservado. Mudanças nos cadastros e pagamentos em dias seguintes não recalculam o snapshot.
+- **Fechamentos preservados** permite visualizar os registros e baixar o CSV completo do registro preservado. A reabertura preserva o snapshot original e registra o responsável, a data e o motivo. O fechamento automático pula os períodos reabertos, que podem ser fechados novamente pelo usuário. Os lançamentos continuam sendo registrados na data do dia.
 - Cadastros podem ser mantidos após o fechamento; isso não altera os registros preservados. O bloqueio é sobre lançamentos financeiros e de estoque.
 - O snapshot é um registro interno de conferência e arquivo. Não é emissão de nota fiscal, assinatura digital ou carimbo de tempo certificado. Preserve backups e o arquivo original com seu hash.
 

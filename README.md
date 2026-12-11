@@ -62,7 +62,7 @@ Em **Resultados → Dashboards**, escolha um período para consultar vendas, res
 
 O desconto é um valor em reais por documento, de zero até o subtotal dos itens. O total líquido determina a receita, a cobrança e o valor recebido; o custo dos quilos vendidos permanece preservado. Exemplo: subtotal de R$ 500, desconto de R$ 50 e entrada de R$ 200 geram uma venda líquida de R$ 450 e dívida de R$ 250.
 
-Desconto de 100% confirma a saída e registra seu custo sem criar cobrança ou recebimento de valor zero. Desconto acima do subtotal, negativo ou com frações de centavo é rejeitado. Em **Compras**, o desconto é abatido do subtotal pago e o frete é somado ao mesmo documento. O custo no estoque é distribuído proporcionalmente ao subtotal dos itens, com a quantidade recebida incluindo o ganho por caixa.
+Desconto de 100% confirma a saída e registra seu custo sem criar cobrança ou recebimento de valor zero. Desconto acima do subtotal, negativo ou com frações de centavo é rejeitado. Em **Compras**, o desconto é abatido do subtotal pago e os valores informados na aba **Despesas de Compra** são somados ao mesmo documento. O custo no estoque é distribuído proporcionalmente ao subtotal dos itens, com a quantidade recebida incluindo o ganho por caixa.
 
 Os relatórios e novos snapshots mostram subtotal das vendas, descontos e receita líquida. Vendas antigas mantêm seus totais com desconto zero; snapshots já fechados preservam seus bytes e hash originais.
 

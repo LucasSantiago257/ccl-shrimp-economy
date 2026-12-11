@@ -51,14 +51,33 @@ public class TradeService {
         }
         public BigDecimal total() { return Rules.money(quantity.multiply(unitPrice)); }
     }
+    public record PurchaseExpenses(
+        @DecimalMin("0") @Digits(integer=12,fraction=2) BigDecimal broker,
+        @DecimalMin("0") @Digits(integer=12,fraction=2) BigDecimal comb,
+        @DecimalMin("0") @Digits(integer=12,fraction=2) BigDecimal ice,
+        @DecimalMin("0") @Digits(integer=12,fraction=2) BigDecimal driver,
+        @DecimalMin("0") @Digits(integer=12,fraction=2) BigDecimal invoice,
+        @DecimalMin("0") @Digits(integer=12,fraction=2) BigDecimal box) {
+
+        private Map<String,BigDecimal> amounts() {
+            return Map.of("broker",orZero(broker),"comb",orZero(comb),"ice",orZero(ice),
+                "driver",orZero(driver),"invoice",orZero(invoice),"box",orZero(box));
+        }
+    }
+
+    private static BigDecimal orZero(BigDecimal value) {
+        return value==null ? BigDecimal.ZERO : value;
+    }
+
     public record Trade(@Positive Long partyId,@NotEmpty @Size(max=100) List<@NotNull @Valid Item> items,
         @NotNull @DecimalMin("0") @Digits(integer=12,fraction=2) BigDecimal paidAmount,
         @NotBlank @Pattern(regexp="CASH|PIX|TRANSFER|CARD") String method,@NotNull LocalDate dueDate,Boolean payInFull,
         @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
         @DecimalMin("0") @Digits(integer=12,fraction=2) BigDecimal discountAmount,
-        @JsonInclude(JsonInclude.Include.NON_NULL) @DecimalMin("0") @Digits(integer=12,fraction=2) BigDecimal freightAmount) {
+        @JsonInclude(JsonInclude.Include.NON_NULL) @DecimalMin("0") @Digits(integer=12,fraction=2) BigDecimal freightAmount,
+        @JsonInclude(JsonInclude.Include.NON_NULL) @Valid PurchaseExpenses purchaseExpenses) {
         public Trade(Long partyId,List<Item> items,BigDecimal paidAmount,String method,LocalDate dueDate,Boolean payInFull,BigDecimal discountAmount) {
-            this(partyId,items,paidAmount,method,dueDate,payInFull,discountAmount,null);
+            this(partyId,items,paidAmount,method,dueDate,payInFull,discountAmount,null,null);
         }
     }
     private final Sql sql;
@@ -85,10 +104,15 @@ public class TradeService {
         Rules.require(trade.items().stream().allMatch(i -> i.total().signum()>0),"Cada item precisa totalizar ao menos um centavo.");
         BigDecimal gross=trade.items().stream().map(Item::total).reduce(BigDecimal.ZERO,BigDecimal::add);
         var amounts=SaleAmounts.calculate(gross,trade.discountAmount());
-        BigDecimal freight=trade.freightAmount()==null ? BigDecimal.ZERO : trade.freightAmount();
+        BigDecimal freight=orZero(trade.freightAmount());
+        var purchaseExpenses=Optional.ofNullable(trade.purchaseExpenses())
+            .orElseGet(() -> new PurchaseExpenses(null,null,null,null,null,null)).amounts();
+        BigDecimal otherExpenses=purchaseExpenses.values().stream().reduce(BigDecimal.ZERO,BigDecimal::add);
         Rules.require(freight.signum()>=0 && freight.scale()<=2,"Informe o frete em reais e centavos.");
-        Rules.require(!sale || freight.signum()==0,"O frete está disponível apenas em compras.");
-        BigDecimal total=amounts.net().add(freight);
+        Rules.require(purchaseExpenses.values().stream().allMatch(value -> value.signum()>=0 && value.scale()<=2),
+            "Informe as despesas da compra em reais e centavos.");
+        Rules.require(!sale || (freight.signum()==0 && otherExpenses.signum()==0),"As despesas de compra estão disponíveis apenas em compras.");
+        BigDecimal total=amounts.net().add(freight).add(otherExpenses);
         Rules.require(gross.precision()-gross.scale()<=12 && total.precision()-total.scale()<=12,"Total da operação acima do limite permitido.");
         var orderedItems=trade.items().stream().sorted(Comparator.comparingLong(Item::productId)).toList();
         var purchaseCosts=sale ? Map.<Long,BigDecimal>of() : allocatePurchaseCost(orderedItems,gross,total);
@@ -96,13 +120,16 @@ public class TradeService {
         Rules.require(paidAmount.compareTo(total)<=0,"O pagamento excede o total da operação.");
         return idempotency.run(key,sale?"SALE":"PURCHASE",trade,actor,() -> periods.requireOpenDay().flatMap(now -> {
             String table=sale?"sales":"purchases",party=sale?"customer_id":"supplier_id";
-            String cost=sale?",cost_total,gross_total,discount_amount":",discount_amount,freight_amount";
-            String costValue=sale?",0,:gross,:discount":",:discount,:freight";
+            String cost=sale?",cost_total,gross_total,discount_amount":",discount_amount,freight_amount,broker_amount,comb_amount,ice_amount,driver_amount,invoice_amount,box_amount";
+            String costValue=sale?",0,:gross,:discount":",:discount,:freight,:broker,:comb,:ice,:driver,:invoice,:box";
             var params=new HashMap<String,Object>(Map.of("total",total,"at",now,"actor",actor));
             params.put("party",trade.partyId());
             params.put("discount",amounts.discount());
             if(sale) params.put("gross",gross);
-            else params.put("freight",freight);
+            else {
+                params.put("freight",freight);
+                params.putAll(purchaseExpenses);
+            }
             Mono<Void> partner=trade.partyId()==null ? Mono.empty() : catalog.requireActivePartner(sale,trade.partyId());
             return partner.then(sql.insert("INSERT INTO "+table+"("+party+",total,occurred_at,created_by"+cost+") VALUES(:party,:total,:at,:actor"+costValue+")",params))
                 .flatMap(id -> Flux.fromIterable(orderedItems)
@@ -158,7 +185,7 @@ public class TradeService {
         if(from!=null) Rules.require(!from.isAfter(to) && java.time.temporal.ChronoUnit.DAYS.between(from,to)<=3660,"Informe um período válido de até dez anos.");
         String table=sale?"sales":"purchases",partyTable=sale?"customers":"suppliers",party=sale?"customer_id":"supplier_id",doc=sale?"sale_id":"purchase_id";
         String base="SELECT d.*,c.id AS correction_id,r.source_id AS replacement_id,c.occurred_at AS cancelled_at,COALESCE(p.name,'Fornecedor não informado') AS party_name,(SELECT SUM(i.quantity) FROM "+(sale?"sale_items":"purchase_items")+" i WHERE i."+doc+"=d.id) AS quantity "
-            +(sale?"":",d.total+d.discount_amount-d.freight_amount AS gross_total,(SELECT COALESCE(SUM(i.gain_kg),0) FROM purchase_items i WHERE i.purchase_id=d.id) AS gain_kg ")
+            +(sale?"":",d.total+d.discount_amount-d.purchase_expenses_total AS gross_total,(SELECT COALESCE(SUM(i.gain_kg),0) FROM purchase_items i WHERE i.purchase_id=d.id) AS gain_kg ")
             +"FROM "+table+" d LEFT JOIN corrections c ON c.kind='"+(sale?"SALE":"PURCHASE")+"' AND c.source_id=d.id LEFT JOIN correction_replacements r ON r.correction_id=c.id LEFT JOIN "+partyTable+" p ON p.id=d."+party+" WHERE (COALESCE(p.name,'Fornecedor não informado') LIKE :q ESCAPE '!' OR CAST(d.id AS CHAR) LIKE :q ESCAPE '!')";
         var params=new HashMap<String,Object>();
         params.put("q",page.like());
@@ -170,11 +197,12 @@ public class TradeService {
         }
         return sql.page(base+window,"d.id DESC",params,page).flatMap(result -> {
             String freight=sale ? "0" : "freight_amount";
+            String expenses=sale ? "0" : "purchase_expenses_total";
             String gain=sale ? "0" : "gain_kg";
-            String events="SELECT total,quantity,"+gain+" AS gain_kg,gross_total,discount_amount,"+freight+" AS freight_amount,occurred_at AS event_at,0 AS reversal FROM ("+base+") originals "
-                +"UNION ALL SELECT -total,-quantity,-"+gain+",-gross_total,-discount_amount,-"+freight+",cancelled_at,1 FROM ("+base+") cancelled WHERE correction_id IS NOT NULL";
+            String events="SELECT total,quantity,"+gain+" AS gain_kg,gross_total,discount_amount,"+freight+" AS freight_amount,"+expenses+" AS purchase_expenses_total,occurred_at AS event_at,0 AS reversal FROM ("+base+") originals "
+                +"UNION ALL SELECT -total,-quantity,-"+gain+",-gross_total,-discount_amount,-"+freight+",-"+expenses+",cancelled_at,1 FROM ("+base+") cancelled WHERE correction_id IS NOT NULL";
             String filter=from==null ? "" : " WHERE event_at>=:from AND event_at<:to";
-            return sql.one("SELECT COALESCE(SUM(total),0) AS total,COALESCE(SUM(quantity),0) AS quantity,COALESCE(SUM(gain_kg),0) AS gain_kg,COALESCE(SUM(gross_total),0) AS gross_total,COALESCE(SUM(discount_amount),0) AS discount_amount,COALESCE(SUM(freight_amount),0) AS freight_amount,"
+            return sql.one("SELECT COALESCE(SUM(total),0) AS total,COALESCE(SUM(quantity),0) AS quantity,COALESCE(SUM(gain_kg),0) AS gain_kg,COALESCE(SUM(gross_total),0) AS gross_total,COALESCE(SUM(discount_amount),0) AS discount_amount,COALESCE(SUM(freight_amount),0) AS freight_amount,COALESCE(SUM(purchase_expenses_total),0) AS purchase_expenses_total,"
                 +"COALESCE(SUM(IF(reversal=0,total,0)),0) AS registered_total,COALESCE(SUM(IF(reversal=1,-total,0)),0) AS reversed_total,COALESCE(SUM(IF(reversal=1,-quantity,0)),0) AS reversed_quantity FROM ("+events+") events"+filter,params)
                 .map(summary -> new PageResult(result.items(),result.page(),result.size(),result.total(),result.totalPages(),result.hasNext(),result.hasPrevious(),summary));
         });

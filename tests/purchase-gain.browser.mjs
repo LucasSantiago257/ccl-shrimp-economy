@@ -33,6 +33,7 @@ try {
   const { id: productId } = await post('products', { name: productName, suggestedPrice: '50', minimumStock: '0', active: true });
   const report = () => get('/api/v1/reports/result?from=' + date + '&to=' + date);
   const initial = (await report()).metrics;
+  const cents = amount => Math.round(Number(amount) * 100);
   const dashboard = () => get('/api/v1/reports/dashboard?from=' + date + '&to=' + date);
   const page = await context.newPage();
   await page.goto(base);
@@ -48,7 +49,15 @@ try {
   await dialog.getByLabel('Ganho (kg por caixa)').fill('2');
   await dialog.getByLabel('Custo / kg (R$)', { exact: true }).fill('30');
   await dialog.getByLabel('Desconto (R$)', { exact: true }).fill('50');
-  await dialog.getByLabel('Frete (R$)', { exact: true }).fill('20');
+  await dialog.getByRole('button', { name: 'Despesas de Compra', exact: true }).click();
+  await dialog.getByLabel('Quantidade (caixas)', { exact: true }).waitFor({ state: 'hidden' });
+  const expenses = [['Frete', '20'], ['Corretor', '3'], ['Comb.', '5'], ['Gelo', '7'], ['Motorista', '4'], ['Nota', '8'], ['Caixa', '6']];
+  for (const [label, amount] of expenses) {
+    await dialog.getByLabel(label + ' (R$)', { exact: true }).fill(amount);
+  }
+  await dialog.getByRole('button', { name: 'Voltar para Compra', exact: true }).click();
+  assert.equal(await dialog.getByLabel('Ganho (kg por caixa)').inputValue(), '2');
+  assert.equal(await dialog.getByLabel('Desconto (R$)', { exact: true }).inputValue(), '50');
   await dialog.getByLabel('Condição de pagamento').selectOption('none');
   await dialog.getByText('Ganho total de', { exact: false }).waitFor();
   const saved = page.waitForResponse(r => r.url().endsWith('/api/v1/purchases') && r.request().method() === 'POST');
@@ -65,12 +74,17 @@ try {
   assert.equal(Number(boxed.gain_kg), 4);
   assert.equal(Number(boxed.total), 900);
   assert.equal(Number((await lot(boxedId)).quantity), 34);
-  assert.equal(Number((await lot(boxedId)).stock_value), 870);
+  assert.equal(Number((await lot(boxedId)).stock_value), 903);
+  const listed = (await get('/api/v1/purchases')).items.find(row => row.id === boxedId);
+  assert.equal(Number(listed.gross_total), 900);
+  assert.equal(Number(listed.total), 903);
   const boxedEdit = (await get('/api/v1/purchases/' + boxedId + '/edit')).document;
   assert.equal(Number(boxedEdit.discount_amount), 50);
   assert.equal(Number(boxedEdit.freight_amount), 20);
+  assert.equal(Number(boxedEdit.purchase_expenses_total), 53);
+  assert.deepEqual(['broker', 'comb', 'ice', 'driver', 'invoice', 'box'].map(key => Number(boxedEdit[key + '_amount'])), [3, 5, 7, 4, 8, 6]);
   const accounts = await get('/api/v1/titles?nature=PAYABLE&openOnly=true&q=' + boxedId);
-  assert.equal(Number(accounts.items.find(row => row.purchase_id === boxedId).outstanding), 870);
+  assert.equal(Number(accounts.items.find(row => row.purchase_id === boxedId).outstanding), 903);
 
   const line = { productId, quantity: '20', unitPrice: '30', gainPerBoxKg: '1', gainBoxWeightKg: '15' };
   const trade = { items: [line], paidAmount: '0', payInFull: false, method: 'PIX', dueDate: date };
@@ -86,12 +100,12 @@ try {
   assert.equal(await lot(kilosId), undefined);
   assert.equal(Number((await lot(updated)).quantity), 22.667);
   let { metrics } = await report();
-  assert.equal(Number(metrics.purchases) - Number(initial.purchases), 1470);
+  assert.equal(cents(metrics.purchases) - cents(initial.purchases), 150300);
   assert.equal(Number(metrics.purchased_kg) - Number(initial.purchased_kg), 50);
   await post('corrections/PURCHASE/' + boxedId, { reason: 'Verificar estorno do ganho' });
   assert.equal(await lot(boxedId), undefined);
   ({ metrics } = await report());
-  assert.equal(Number(metrics.purchases) - Number(initial.purchases), 600);
+  assert.equal(cents(metrics.purchases) - cents(initial.purchases), 60000);
   assert.equal(Number(metrics.purchased_kg) - Number(initial.purchased_kg), 20);
   assert.equal(Number((await dashboard()).series[0].purchased_kg), Number(metrics.purchased_kg));
   await post('purchases', { ...trade, items: [{ ...line, gainBoxWeightKg: undefined }] }, 422);
@@ -107,7 +121,7 @@ try {
   assert.equal(Number((await lot(free)).quantity), 21.333);
   await post('purchases', { ...trade, discountAmount: '601', freightAmount: '30' }, 422);
 
-  console.log('Desconto, frete, rateio de centavos e custo zero validados.');
+  console.log('Abas, despesas de compra, rateio de centavos e custo zero validados.');
   console.log('Ganho por caixa em compras por caixa e por quilo, financeiro, estoque, edição e estorno validados.');
 } finally {
   await browser.close();

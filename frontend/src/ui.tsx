@@ -55,8 +55,8 @@ export function Modal({ title, children, close }: { title: string; children: Rea
   useEffect(() => { dialog.current?.showModal(); }, []);
   return <dialog ref={dialog} className="modal" aria-label={title} onCancel={close}><div className="modal-heading"><h2>{title}</h2><button className="icon-button" onClick={close} aria-label="Fechar"><Icon name="close" /></button></div>{children}</dialog>;
 }
-export function MutationForm({ path, method = 'POST', build, done, children, button, valid = true, footerHint = 'Os valores serão conferidos ao salvar.', pendingLabel = 'Salvando…' }: {
-  path: string; method?: string; build: (data: FormData) => unknown; done: () => void; children: ReactNode; button: string; valid?: boolean; footerHint?: string; pendingLabel?: string;
+export function MutationForm({ path, method = 'POST', build, done, children, button, valid = true, footerHint = 'Os valores serão conferidos ao salvar.', pendingLabel = 'Salvando…', showFooter = true }: {
+  path: string; method?: string; build: (data: FormData) => unknown; done: () => void; children: ReactNode; button: string; valid?: boolean; footerHint?: string; pendingLabel?: string; showFooter?: boolean;
 }) {
   const [busy, setBusy] = useState(false); const [error, setError] = useState(''); const pending = useRef(false);
   const request = useRef({ fingerprint: '', key: '' });
@@ -66,7 +66,7 @@ export function MutationForm({ path, method = 'POST', build, done, children, but
   const effectivePath = replacing ? '/api/v1/corrections/'+replacement.request!.correctionId+'/replacement/new' : path;
   const blocked = closedDay && method === 'POST' && (/^\/api\/v1\/(sales|purchases)\/\d+\/edit$/.test(path) || path.startsWith('/api/v1/corrections/') || path.startsWith('/api/v1/opening-balances') || ['/api/v1/sales', '/api/v1/purchases', '/api/v1/settlements', '/api/v1/expenses', '/api/v1/fixed-expenses', '/api/v1/stock/losses', '/api/v1/processing'].includes(path));
   async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault(); if (pending.current || blocked) return; pending.current = true; setBusy(true); setError('');
+    event.preventDefault(); if (pending.current || blocked || !valid || !showFooter) return; pending.current = true; setBusy(true); setError('');
     try {
       const body = build(new FormData(event.currentTarget)); const fingerprint = effectivePath + JSON.stringify(body);
       if (request.current.fingerprint !== fingerprint) request.current = { fingerprint, key: crypto.randomUUID() };
@@ -76,6 +76,6 @@ export function MutationForm({ path, method = 'POST', build, done, children, but
     } catch (e) { setError(e instanceof Error ? e.message : 'Falha de conexão. Tente novamente.'); }
     finally { pending.current = false; setBusy(false); }
   }
-  return <form onSubmit={submit} className="form">{children}{blocked && <p className="alert info" role="status">O dia está fechado. Novos lançamentos estão bloqueados até o próximo dia aberto.</p>}{error && <p className="alert error" role="alert">{error}</p>}<div className="form-footer"><span className="subtle">{footerHint}</span><button className="button primary" disabled={busy || !valid || blocked}>{busy ? pendingLabel : button}<Icon name="arrow" size={17} /></button></div></form>;
+  return <form onSubmit={submit} className="form">{children}{blocked && <p className="alert info" role="status">O dia está fechado. Novos lançamentos estão bloqueados até o próximo dia aberto.</p>}{error && <p className="alert error" role="alert">{error}</p>}{showFooter && <div className="form-footer"><span className="subtle">{footerHint}</span><button className="button primary" disabled={busy || !valid || blocked}>{busy ? pendingLabel : button}<Icon name="arrow" size={17} /></button></div>}</form>;
 }
 export const text = (data: FormData, key: string) => String(data.get(key) || '').trim();

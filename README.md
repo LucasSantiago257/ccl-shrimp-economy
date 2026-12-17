@@ -233,7 +233,7 @@ As correções da auditoria adicionam limite de 20 tentativas de login por orige
 - Datas operacionais são as do registro, em UTC, com relatório por dia no fuso America/Bahia; sem lançamentos retroativos nesta versão.
 - Sem rascunhos, pedidos futuros, reserva, devoluções reais, juros, crédito antecipado, emissão fiscal ou integração de pagamento.
 - Sem reabertura de períodos fechados; correções futuras precisarão de ajustes auditados que preservem os snapshots existentes.
-- Cada compra identifica uma entrega, com saldo, custo e preço sugerido por produto. Em uma venda, use uma linha por lote. Beneficiamentos e perdas também baixam o lote escolhido. Em Estoque, **Ver lotes** permite consultar entregas disponíveis ou esgotadas. A atualização identifica o estoque existente como **Saldo anterior**.
+- Cada compra identifica uma entrega, com saldo, custo e preço sugerido por produto. Em Vendas, use **Repetir lote** para informar quilos e caixas em linhas separadas. Cada linha tem seu próprio preço por kg e o sistema valida a soma dos pesos de cada lote. Beneficiamentos e perdas também baixam o lote escolhido. Em Estoque, **Ver lotes** permite consultar entregas disponíveis ou esgotadas. A atualização identifica o estoque existente como **Saldo anterior**.
 - Sem controle de validade. O custo considera os totais arredondados dos itens comprados. Registre despesas operacionais separadamente, evitando contar um mesmo gasto duas vezes.
 - Ambiente de desenvolvimento local. Acesso por celular físico em rede e publicação exigem configuração de rede, HTTPS, cookies Secure e revisão operacional; não basta expor o MySQL.
 

@@ -82,9 +82,14 @@ public class CorrectionService {
     }
 
     private Mono<List<Map<String,Object>>> dependencies(List<Map<String,Object>> movements) {
+        // Two lines of the same sale may consume the same lot. Neither is
+        // a later dependency of the document being cancelled.
+        var own=movements.stream().map(m -> Sql.id(m,"id")).collect(java.util.stream.Collectors.toSet());
         return Flux.fromIterable(movements).concatMap(m ->
             sql.all("SELECT n.id,n.type,n.product_id,COALESCE(s.sale_id,p.purchase_id,n.processing_id,n.id) AS source_id FROM stock_movements n LEFT JOIN sale_items s ON s.id=n.sale_item_id LEFT JOIN purchase_items p ON p.id=n.purchase_item_id LEFT JOIN correction_stock r ON r.movement_id=n.id WHERE n.product_id=:product AND (:lot=0 OR n.lot_id=:lot) AND (n.id>:id OR (:receipt=1 AND n.quantity_delta<0 AND :lot<>0)) AND (:lot=0 OR n.type<>'PURCHASE') AND r.id IS NULL ORDER BY n.id DESC",
-                Map.of("receipt","PURCHASE".equals(m.get("type"))?1:0,"product",m.get("product_id"),"lot",m.get("lot_id")==null?0:m.get("lot_id"),"id",m.get("id")))).collectList();
+                Map.of("receipt","PURCHASE".equals(m.get("type"))?1:0,"product",m.get("product_id"),"lot",m.get("lot_id")==null?0:m.get("lot_id"),"id",m.get("id"))))
+            .filter(row -> !own.contains(Sql.id(row,"id")))
+            .distinct(row -> Sql.id(row,"id")).collectList();
     }
 
     @Transactional(readOnly=true)

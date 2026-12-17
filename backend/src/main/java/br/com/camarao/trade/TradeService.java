@@ -119,8 +119,10 @@ public class TradeService {
             var byProduct=trade.items().stream().collect(java.util.stream.Collectors.groupingBy(Item::productId));
             Rules.require(byProduct.values().stream().noneMatch(group -> group.size()>1 && group.stream().anyMatch(i -> i.lotId()==null)),
                 "Selecione o lote em cada linha do mesmo produto.");
+        } else {
+            Rules.require(trade.items().stream().map(Item::productId).distinct().count()==trade.items().size(),
+                "Agrupe o mesmo produto em um único item.");
         }
-        Rules.require(trade.items().stream().map(i -> i.productId()+":"+(sale ? String.valueOf(i.lotId()) : "")).distinct().count()==trade.items().size(),sale ? "Use uma linha por lote do produto." : "Agrupe o mesmo produto em um único item.");
         Rules.require(trade.items().stream().allMatch(i -> i.total().signum()>0),"Cada item precisa totalizar ao menos um centavo.");
         BigDecimal gross=trade.items().stream().map(Item::total).reduce(BigDecimal.ZERO,BigDecimal::add);
         var amounts=SaleAmounts.calculate(gross,trade.discountAmount());
@@ -160,7 +162,7 @@ public class TradeService {
             if(sale) params.put("gross",gross);
             else params.putAll(expenseParams);
             Mono<Void> partner=trade.partyId()==null ? Mono.empty() : catalog.requireActivePartner(sale,trade.partyId());
-            return partner.then(sql.insert("INSERT INTO "+table+"("+party+",total,occurred_at,created_by"+cost+") VALUES(:party,:total,:at,:actor"+costValue+")",params))
+            return partner.then(sale ? checkRepeatedLots(orderedItems) : Mono.empty()).then(sql.insert("INSERT INTO "+table+"("+party+",total,occurred_at,created_by"+cost+") VALUES(:party,:total,:at,:actor"+costValue+")",params))
                 .flatMap(id -> Flux.fromIterable(orderedItems)
                     .concatMap(item -> {
                         if(sale) return stock.consume(item.productId(),item.quantity(),item.lotId()).flatMap(consumption ->
@@ -183,6 +185,25 @@ public class TradeService {
                     .flatMap(doc -> total.signum()==0 ? Mono.just(id) : finance.tradeTitle(sale,doc,trade.partyId(),total,trade.dueDate(),now))
                     .flatMap(title -> settleTrade(title,paidAmount,trade.method(),now,actor,correction,sale).thenReturn(id)));
         }));
+    }
+
+    // Keep each line's unit, price and cost. Check the combined weight under
+    // the business guard, after restoring the previous quantities on edits.
+    private Mono<Void> checkRepeatedLots(List<Item> items) {
+        var groups=items.stream().filter(item -> item.lotId()!=null)
+            .collect(java.util.stream.Collectors.groupingBy(Item::lotId));
+        return Flux.fromIterable(groups.values()).filter(lines -> lines.size()>1).concatMap(lines -> {
+            long lot=lines.getFirst().lotId();
+            BigDecimal requested=lines.stream().map(Item::quantity).reduce(BigDecimal.ZERO,BigDecimal::add);
+            return sql.one("SELECT quantity FROM stock_lots WHERE id=:lot FOR UPDATE",Map.of("lot",lot))
+                .switchIfEmpty(Mono.error(Rules.conflict("Lote indisponível.")))
+                .doOnNext(row -> {
+                    BigDecimal available=Sql.decimal(row,"quantity");
+                    if(requested.compareTo(available)>0) throw Rules.conflict("As linhas do mesmo lote somam "+
+                        requested.stripTrailingZeros().toPlainString().replace('.',',')+" kg, mas há apenas "+
+                        available.stripTrailingZeros().toPlainString().replace('.',',')+" kg disponíveis.");
+                });
+        }).then();
     }
 
     // Payments entered after issuance can cover several documents. Only the

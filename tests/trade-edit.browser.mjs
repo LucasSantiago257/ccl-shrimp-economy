@@ -151,6 +151,55 @@ try {
   assert.equal(receipts.items.reduce((sum,row)=>sum+Number(row.remaining_amount),0),102);
   assert.equal(receipts.items.filter(row=>row.method==='CARD').length,2);
   assert.equal(Number((await report()).metrics.received)-Number(before.received),102);
+  // A single lot sold both loose and boxed, with a different price per line.
+  const mixedPurchase = await post('purchases',{...payment,items:[{productId,quantity:'229',unitPrice:'30',suggestedPrice:'50'}]});
+  const [mixedLot] = await lots();
+  const loose = {productId,lotId:mixedLot.id,quantity:'4',unitPrice:'50'};
+  const boxed = {...loose,quantity:'225',unitPrice:'45',boxCount:'15',boxWeightKg:'15'};
+  const mixedSale = {...payment,partyId:customer,items:[loose,boxed]};
+  await post('sales',{...mixedSale,items:[{...loose,quantity:'4.001'},boxed]},409);
+  assert.equal(Number((await lots())[0].quantity),229);
+  await page.reload();
+  await page.getByRole('button',{name:'Abrir menu',exact:true}).click();
+  await page.getByRole('button',{name:'Vendas',exact:true}).click();
+  await page.getByRole('button',{name:'Nova venda',exact:true}).click();
+  async function choose(label,name,id) {
+    await dialog.getByLabel('Buscar '+label,{exact:true}).fill(name);
+    await dialog.getByRole('option',{name,exact:true}).waitFor({state:'attached'});
+    await dialog.getByLabel(label,{exact:true}).selectOption(String(id));
+  }
+  await choose('Cliente',customerName,customer);
+  await choose('Produto','Camarão edição '+suffix,productId);
+  await dialog.getByLabel('Lote de origem').selectOption(String(mixedLot.id));
+  await dialog.getByLabel('Quantidade (kg)',{exact:true}).fill('4');
+  await dialog.getByRole('button',{name:'Repetir lote',exact:true}).click();
+  assert.equal(await dialog.getByLabel('Produto',{exact:true}).last().inputValue(),String(productId));
+  await dialog.getByLabel('Quantidade (caixas)').fill('15');
+  await dialog.getByLabel('Peso de cada caixa (kg)').fill('15');
+  await dialog.getByLabel('Preço / kg (R$)',{exact:true}).last().fill('45');
+  await dialog.getByText(/Total das linhas deste lote: 229,0 kg/).first().waitFor();
+  const posted=page.waitForResponse(r=>r.url().endsWith('/api/v1/sales') && r.request().method()==='POST');
+  await dialog.getByRole('button',{name:'Confirmar venda'}).click();
+  const response=await posted;
+  assert.equal(response.status(),200,await response.text());
+  const {id:mixedId}=await response.json();
+  await dialog.waitFor({state:'hidden'});
+  const details=await get('/api/v1/sales/'+mixedId+'/edit');
+  assert.deepEqual(details.items.map(i=>[Number(i.quantity),Number(i.box_count),i.lot_id]),[[4,0,mixedLot.id],[225,15,mixedLot.id]]);
+  assert.equal(Number(details.document.total),10325);
+  assert.equal(Number(details.document.cost_total),6870);
+  assert.deepEqual(await lots(),[]);
+  await page.getByRole('row').filter({hasText:'#'+String(mixedId).padStart(4,'0')}).getByRole('button',{name:'Editar',exact:true}).click();
+  await dialog.getByText(/Disponível: 229,0 kg/).first().waitFor();
+  assert.equal(await dialog.getByLabel('Lote de origem').count(),2);
+  const reduced = await post('sales/'+mixedId+'/edit',{reason:'Ajuste dos quilos avulsos',trade:{...mixedSale,items:[{...loose,quantity:'3'},boxed]}});
+  assert.equal(Number((await lots())[0].quantity),1);
+  await post('corrections/SALE/'+reduced.id,{reason:'Conferir reposição do lote'});
+  const [restored]=await lots();
+  assert.equal(restored.origin_id,mixedPurchase.id);
+  assert.equal(Number(restored.quantity),229);
+  assert.equal(Number(restored.stock_value),6870);
+  console.log('Venda de 4 kg e 15 caixas no mesmo lote, limite, edição e cancelamento verificados.');
   console.log('Edições com lote esgotado, baixas, perdas, beneficiamento, custos e históricos verificadas.');
 } finally {
   await browser.close();

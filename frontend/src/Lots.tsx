@@ -7,18 +7,29 @@ function label(lot:Pick<Lot, "origin" | "origin_id"> & { received_at?:string }) 
   if (lot.origin==='OPENING') return 'Saldo inicial';
   return (lot.origin==='PROCESS' ? 'Beneficiamento #' : 'Entrega #')+lot.origin_id+(lot.received_at?' · '+date(lot.received_at):'');
 }
-export function LotSelect({product,revision,value,onSelect,original}:{product:string;revision:number;value:string;onSelect:(id:string,price:string)=>void;original?:Pick<Lot,"id"|"origin"|"origin_id"|"quantity"|"suggested_price">}) {
+type OriginalLot = Pick<Lot,"id"|"origin"|"origin_id"|"quantity"|"suggested_price">;
+export function LotSelect({product,revision,value,onSelect,originals=[],requested}:{product:string;revision:number;value:string;onSelect:(id:string,price:string)=>void;originals?:OriginalLot[];requested?:number}) {
   const lots=useResource<Lot[]>('/api/v1/stock/lots?productId='+product,revision);
-  const options = lots.data?.map(lot => lot.id === original?.id
-    ? {...lot, quantity:Number(lot.quantity)+Number(original.quantity)} : lot) ?? [];
-  if (original && !options.some(lot => lot.id === original.id)) options.unshift({...original, received_at:'', unit_cost:0});
+  const options = [...(lots.data ?? [])];
+  for (const original of originals) {
+    const index=options.findIndex(lot=>lot.id===original.id);
+    if(index<0) options.push({...original,received_at:'',unit_cost:0});
+    else options[index]={...options[index],quantity:Number(options[index].quantity)+Number(original.quantity)};
+  }
+  const selected=options.find(lot=>String(lot.id)===value);
+  const excess=selected && requested!=null && Math.round(requested*1000)>Math.round(selected.quantity*1000);
+  const first=options[0];
   useEffect(()=>{
-    if(lots.data?.length && !value) onSelect(String(lots.data[0].id),String(lots.data[0].suggested_price));
-  },[lots.data,value,onSelect]);
+    if(lots.data && first && !value) onSelect(String(first.id),String(first.suggested_price));
+  },[lots.data,value,onSelect,first]);
   return <><Status loading={lots.loading} error={lots.error}/><Field label="Lote de origem"><select required value={value} onChange={e=>{
     const lot=options.find(l=>String(l.id)===e.target.value);
     if(lot) onSelect(String(lot.id),String(lot.suggested_price));
-  }}><option value="">{lots.loading?'Carregando…':'Sem lote selecionado'}</option>{options.map(l=><option key={l.id} value={l.id}>{label(l)} · {kg(l.quantity)} · {money(l.suggested_price)}/kg</option>)}</select></Field></>;
+  }}><option value="">{lots.loading?'Carregando…':'Sem lote selecionado'}</option>{options.map(l=><option key={l.id} value={l.id}>{label(l)} · {kg(l.quantity)} · {money(l.suggested_price)}/kg</option>)}</select></Field>
+    {requested!=null && selected && lots.data && <p className={excess?'alert error':'subtle'} role={excess?'alert':'status'}>
+      Total das linhas deste lote: <strong>{kg(requested)}</strong> · Disponível: {kg(selected.quantity)}
+    </p>}
+  </>;
 }
 export function StockLots({product,revision}:{product:number;revision:number}) {
   const [open,setOpen]=useState(false);

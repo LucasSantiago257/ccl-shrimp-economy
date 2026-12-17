@@ -129,6 +129,14 @@ function TradeForm({ sale, path, revision, done, initial, partyName }: {
   function change(row: string, field: keyof DraftItem, value: string) {
     setItems(previous => previous.map(i => i.row === row ? { ...i, [field]: value } : i));
   }
+  const lotTotals = new Map<string,number>();
+  if (sale) for (const item of items) {
+    if (item.lotId) lotTotals.set(item.lotId,(lotTotals.get(item.lotId) ?? 0)+Number(quantityKg(item)));
+  }
+  function repeatLot(item: DraftItem) {
+    const copy: DraftItem = {...item,row:crypto.randomUUID(),quantity:'',unit:item.unit==='KG'?'BOX':'KG'};
+    setItems(previous=>previous.flatMap(line=>line.row===item.row ? [line,copy] : [line]));
+  }
   const canSave = total >= laterPaid && (!sale || !!party) && items.every(i => !!i.productId && (sale ? !!i.lotId && !!quantityKg(i) : !!purchaseWeight(i,i.gainPerBox))) && subtotal > 0 && total >= 0 && Number(discount || 0) >= 0 && Number(discount || 0) <= subtotal && validExpenses && total <= 999999999999.99;
   function tradePayload(d: FormData) {
     const fixedAmounts:Record<string,string>={};
@@ -179,15 +187,21 @@ function TradeForm({ sale, path, revision, done, initial, partyName }: {
     {initial && <p className="alert info">A correção será registrada hoje. {sale ? 'Apenas a diferença de peso altera o saldo de cada lote.' : 'O sistema recalcula o custo dos lotes, das vendas e dos beneficiamentos relacionados.'}</p>}
     <RemoteSelect<Partner> path={'/api/v1/' + (sale ? 'customers' : 'suppliers') + '?activeOnly=true'} label={sale ? 'Cliente' : 'Fornecedor (opcional)'} name="party" value={party} initialOption={originalParty && partyName ? {id:originalParty,name:partyName} : undefined} onSelect={p => setParty(p ? String(p.id) : '')} required={sale} revision={revision} />
     <div className="form-section-heading"><h3>Itens da {sale ? 'venda' : 'compra'}</h3><button className="text-button" type="button" onClick={() => setItems(i => [...i, blank()])} disabled={items.length >= 100}><Icon name="plus" size={15} />Adicionar item</button></div>
-    {sale && <p className="subtle">Para vender de duas entregas, use Adicionar item e selecione o segundo lote.</p>}
-    {items.map((item, index) => { const product = item.product; const original = item.original; return <div className="draft-item" key={item.row}><div className="item-index">{String(index + 1).padStart(2, '0')}</div><div className="item-fields"><RemoteSelect<Product> path="/api/v1/products?activeOnly=true" label="Produto" value={item.productId} initialOption={original && {id:original.product_id,name:original.product_name}} revision={revision} autoFirst onSelect={p => setItems(previous => previous.map(i => i.row === item.row ? { ...i, product: p, lotId:"", suggestedPrice:String(p?.suggested_price || ""), productId: p ? String(p.id) : "", boxWeight: String(p?.box_weight_kg || 15), quantity: "", gainPerBox:"", unitPrice: sale ? String(p?.suggested_price || "") : i.unitPrice } : i))} />{sale && item.productId && <LotSelect product={item.productId} revision={revision} value={item.lotId||''} original={original?.lot_id && String(original.product_id)===item.productId ? {
-        id:original.lot_id, origin:original.lot_origin ?? 'PREVIOUS', origin_id:original.delivery_id ?? 0,
-        quantity:Number(original.quantity), suggested_price:Number(original.suggested_price),
-      } : undefined} onSelect={(lotId,unitPrice)=>setItems(prev=>prev.map(i=>i.row===item.row?{...i,lotId,unitPrice}:i))}/>}
+    {sale && <p className="subtle">Use “Repetir lote” para vender em quilos e caixas na mesma venda. Cada linha pode ter seu próprio preço.</p>}
+    {items.map((item, index) => { const product = item.product; const original = item.original; return <div className="draft-item" key={item.row}><div className="item-index">{String(index + 1).padStart(2, '0')}</div><div className="item-fields"><RemoteSelect<Product> path="/api/v1/products?activeOnly=true" label="Produto" value={item.productId} initialOption={product ?? (original && {id:original.product_id,name:original.product_name})} revision={revision} autoFirst onSelect={p => setItems(previous => previous.map(i => i.row === item.row ? { ...i, product: p, lotId:"", suggestedPrice:String(p?.suggested_price || ""), productId: p ? String(p.id) : "", boxWeight: String(p?.box_weight_kg || 15), quantity: "", gainPerBox:"", unitPrice: sale ? String(p?.suggested_price || "") : i.unitPrice } : i))} />{sale && item.productId && <LotSelect product={item.productId} revision={revision} value={item.lotId||''}
+        originals={initial?.items.filter(line=>line.lot_id && String(line.product_id)===item.productId).map(line=>({
+          id:Number(line.lot_id), origin:line.lot_origin ?? 'PREVIOUS', origin_id:line.delivery_id ?? 0,
+          quantity:Number(line.quantity), suggested_price:Number(line.suggested_price),
+        }))}
+        requested={item.lotId ? lotTotals.get(item.lotId) : undefined} onSelect={(lotId,unitPrice)=>setItems(prev=>prev.map(i=>i.row===item.row?{...i,lotId,unitPrice}:i))}/>}
       {!sale && item.productId && <Field label="Venda sugerida do lote (R$/kg)"><input required type="number" min="0.000001" step="0.000001" value={item.suggestedPrice||''} onChange={e=>change(item.row,'suggestedPrice',e.target.value)}/></Field>}
       <QuantityFields value={item} change={patch => setItems(previous => previous.map(i => i.row === item.row ? {...i,...patch} : i))} hint={sale && product ? 'Disponível: ' + kg(product.quantity) : undefined}/>
       {!sale && <PurchaseGainFields item={item} change={(field,value) => change(item.row,field,value)} />}
-      <div className="form-grid"><Field label={(sale ? 'Preço' : 'Custo') + ' / kg (R$)'}><input type="number" required min="0.000001" step="0.000001" value={item.unitPrice} onChange={e => change(item.row, 'unitPrice', e.target.value)} /></Field>{item.unit === 'BOX' && Number(item.boxWeight)>0 && <p className="subtle">{sale ? 'Preço' : 'Custo'} por caixa: <strong>{money(Number(item.boxWeight)*Number(item.unitPrice))}</strong></p>}</div></div><button type="button" className="icon-button" disabled={items.length === 1} aria-label={'Remover item ' + (index + 1)} onClick={() => setItems(i => i.filter(x => x.row !== item.row))}><Icon name="close" size={17} /></button></div>; })}
+      <div className="form-grid"><Field label={(sale ? 'Preço' : 'Custo') + ' / kg (R$)'}><input type="number" required min="0.000001" step="0.000001" value={item.unitPrice} onChange={e => change(item.row, 'unitPrice', e.target.value)} /></Field>{item.unit === 'BOX' && Number(item.boxWeight)>0 && <p className="subtle">{sale ? 'Preço' : 'Custo'} por caixa: <strong>{money(Number(item.boxWeight)*Number(item.unitPrice))}</strong></p>}</div>
+      {sale && item.lotId && <button className="text-button" type="button" disabled={items.length>=100} onClick={()=>repeatLot(item)}>
+        <Icon name="plus" size={15} />Repetir lote
+      </button>}
+      </div><button type="button" className="icon-button" disabled={items.length === 1} aria-label={'Remover item ' + (index + 1)} onClick={() => setItems(i => i.filter(x => x.row !== item.row))}><Icon name="close" size={17} /></button></div>; })}
     <div className="subtotal-line"><span>Subtotal dos itens</span><strong>{money(subtotal)}</strong></div><Field label="Desconto (R$)" hint="Valor abatido do subtotal dos itens."><input type="number" name="discount" min="0" max={subtotal} step="0.01" value={discount} onChange={e => setDiscount(e.target.value)} required /></Field>
     {!sale && <div className="subtotal-line"><span>Despesas de compra</span><strong>{money(expenseTotal)}</strong></div>}
     {!sale && !validExpenses && <p role="alert" className="alert error">Confira os valores em Despesas de Compra.</p>}

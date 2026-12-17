@@ -28,8 +28,8 @@ public class OperationsController {
     @GetMapping("/purchases") public Mono<PageResult> purchases(@RequestParam(defaultValue="1") int page,@RequestParam(defaultValue="20") int size,@RequestParam(defaultValue="") String q,@RequestParam(required=false) LocalDate from,@RequestParam(required=false) LocalDate to) { return trade.list(false,new PageQuery(page,size,q),from,to); }
     @GetMapping("/sales/{id}/items") public Flux<Map<String,Object>> saleItems(@PathVariable long id) { return trade.items(true,id); }
     @GetMapping("/purchases/{id}/items") public Flux<Map<String,Object>> purchaseItems(@PathVariable long id) { return trade.items(false,id); }
-    @GetMapping("/sales/{id}/edit")
-    public Mono<Map<String,Object>> saleEditDetails(@PathVariable long id) { return trade.editDetails(true,id); }
+    @GetMapping({"/sales/{id}", "/sales/{id}/edit"})
+    public Mono<Map<String,Object>> saleDetails(@PathVariable long id) { return trade.editDetails(true,id); }
 
     @GetMapping("/purchases/{id}/edit")
     public Mono<Map<String,Object>> purchaseEditDetails(@PathVariable long id) { return trade.editDetails(false,id); }

@@ -1,0 +1,16 @@
+td .sale-condition { display:flex; align-items:center; gap:6px; flex-wrap:wrap }
+.sale-condition .badge { font-size:12px; font-weight:650 }
+.sale-condition .green { color:#286344 }
+.sale-condition .blue { color:#295d7b }
+.modal:has(> .sale-details) .modal-heading h2 { overflow-wrap:anywhere }
+.sale-details > p { padding:16px 20px 0 }
+.sale-details ul { margin:0; padding:0 20px; list-style:none }
+.sale-details li { display:flex; justify-content:space-between; gap:12px; padding:16px 0; font-size:14px }
+.sale-details li + li { border-top:1px solid var(--line) }
+.sale-details li > div { display:grid; gap:5px; min-width:0; overflow-wrap:anywhere }
+.sale-details li small { margin:0; color:var(--muted); font-size:12px }
+.sale-details li span { font-size:13px }
+.sale-details li > strong { white-space:nowrap }
+.sale-details .document-totals > span { font-size:13px; color:#385347 }
+.sale-details .document-totals > span:last-child { font-weight:650; font-size:15px }
+.sale-details .text-warn { color:#87541b }

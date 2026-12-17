@@ -100,6 +100,10 @@ Cancelar uma compra, venda ou despesa estorna automaticamente os valores já pag
 
 Para registrar os dados corretos depois de cancelar, clique em **Registrar dados corretos**. O formulário abre na tela de origem e o vínculo é feito automaticamente ao salvar. Para pagamentos, selecione a conta no Financeiro. A criação e o vínculo são confirmados juntos. Em **Resultados → Correções**, consulte o histórico e retome esse fluxo pelo botão **Ver cancelamento**. Esta versão trata erros de registro; devoluções reais de mercadoria e reembolsos ainda exigem um fluxo próprio.
 
+O histórico de **Vendas** mostra a condição original junto ao cliente. **À vista** significa que a venda foi paga integralmente no lançamento. **A prazo** inclui o fiado com ou sem entrada, mesmo depois da quitação. Uma venda com desconto integral aparece como **Sem cobrança**. A coluna **Situação** mostra o saldo atual.
+
+Use **Ver itens** no histórico, em **Pendências Financeiras**, em **Financeiro → A receber** ou no **Extrato** do cliente para conferir produtos, lotes, quantidades, preços, desconto, total recebido e saldo pendente. Dívidas importadas pelo saldo inicial não têm itens vinculados.
+
 Em **Compras** e **Vendas**, selecione o período para ver valores e quilos de todas as páginas e do filtro de busca. Os cartões e o histórico mostram somente lançamentos ativos. Os fechamentos e dashboards contabilizam os ajustes na data da correção. O dashboard também apresenta **Compras no período**, em reais e kg.
 
 O teste optativo `./scripts/Test-Corrections.ps1` usa Java 21, Maven e um MySQL isolado na porta 13307 para conferir correções, períodos históricos, pagamentos, concorrência e rollback. O volume de teste é preservado ao encerrar.

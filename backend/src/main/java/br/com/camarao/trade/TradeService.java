@@ -270,6 +270,20 @@ public class TradeService {
         return sql.update("UPDATE "+table+" SET box_count=:count,box_weight_kg=:weight WHERE id=:id",
             Map.of("count",item.boxCount(),"weight",item.boxWeightKg(),"id",id)).then();
     }
+    // The payment recorded at checkout shares the exact issuance timestamp.
+    // A later payment reapplied while editing can share it too, but is not an entry payment.
+    private static final String SALE_PAYMENTS = """
+        ,COALESCE((SELECT SUM(a.amount) FROM financial_titles t
+            JOIN settlement_allocations a ON a.title_id=t.id
+            JOIN settlements s ON s.id=a.settlement_id
+            WHERE t.sale_id=d.id AND s.occurred_at=d.occurred_at AND s.reapplied_from IS NULL),0) AS initial_paid
+        ,COALESCE((SELECT SUM(a.amount) FROM financial_titles t
+            JOIN settlement_allocations a ON a.title_id=t.id
+            LEFT JOIN corrections pc ON pc.kind='PAYMENT' AND pc.source_id=a.settlement_id
+            LEFT JOIN allocation_reversals ar ON ar.title_id=t.id AND ar.settlement_id=a.settlement_id
+            WHERE t.sale_id=d.id AND pc.id IS NULL AND ar.id IS NULL),0) AS paid_amount
+        """;
+
     @Transactional(readOnly=true)
     public Mono<PageResult> list(boolean sale,PageQuery page) {
         return list(sale,page,null,null);
@@ -281,7 +295,7 @@ public class TradeService {
         if(from!=null) Rules.require(!from.isAfter(to) && java.time.temporal.ChronoUnit.DAYS.between(from,to)<=3660,"Informe um período válido de até dez anos.");
         String table=sale?"sales":"purchases",partyTable=sale?"customers":"suppliers",party=sale?"customer_id":"supplier_id",doc=sale?"sale_id":"purchase_id";
         String base="SELECT d.*,COALESCE(p.name,'Fornecedor não informado') AS party_name,(SELECT SUM(i.quantity) FROM "+(sale?"sale_items":"purchase_items")+" i WHERE i."+doc+"=d.id) AS quantity "
-            +(sale?"":",d.total+d.discount_amount-d.purchase_expenses_total AS gross_total,(SELECT COALESCE(SUM(i.gain_kg),0) FROM purchase_items i WHERE i.purchase_id=d.id) AS gain_kg ")
+            +(sale?SALE_PAYMENTS:",d.total+d.discount_amount-d.purchase_expenses_total AS gross_total,(SELECT COALESCE(SUM(i.gain_kg),0) FROM purchase_items i WHERE i.purchase_id=d.id) AS gain_kg ")
             +"FROM "+table+" d LEFT JOIN corrections c ON c.kind='"+(sale?"SALE":"PURCHASE")+"' AND c.source_id=d.id LEFT JOIN "+partyTable+" p ON p.id=d."+party+" WHERE c.id IS NULL AND (COALESCE(p.name,'Fornecedor não informado') LIKE :q ESCAPE '!' OR CAST(d.id AS CHAR) LIKE :q ESCAPE '!')";
         var params=new HashMap<String,Object>();
         params.put("q",page.like());

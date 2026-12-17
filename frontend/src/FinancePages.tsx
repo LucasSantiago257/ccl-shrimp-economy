@@ -1,3 +1,4 @@
+import { SaleItemsButton } from './SaleDetails';
 import { CorrectionAction } from './Corrections';
 import * as api from './api';
 import { useState } from 'react';
@@ -12,7 +13,9 @@ function PaymentModal({ title, close, saved }: { title: Title; close: () => void
 }
 
 function TitlesTable({ titles, pay, showIssuedDate = false }: { titles: Title[]; pay: (title: Title) => void; showIssuedDate?: boolean }) {
-  return !titles.length ? <Empty text="Nenhuma conta encontrada." /> : <div className="table-wrap"><table><thead><tr><th>Pessoa / origem</th><th>Vencimento</th><th>Total</th><th>Em aberto</th><th>Situação</th><th /></tr></thead><tbody>{titles.map(t => { const pending = Number(t.outstanding) > 0; const late = pending && t.due_date < today(); return <tr key={t.id}><td><strong>{t.party_name}</strong><small>Conta #{t.id} · {t.sale_id ? 'Venda #' + t.sale_id : t.purchase_id ? 'Compra #' + t.purchase_id : t.opening_id ? 'Saldo inicial #' + t.opening_id : 'Despesa #' + t.expense_id}</small>{showIssuedDate && t.issued_at && <small>Lançada em {date(t.issued_at)}</small>}</td><td>{date(t.due_date)}</td><td>{money(t.amount)}<small>Baixado: {money(t.paid)}</small></td><td><strong className={pending ? 'text-warn' : 'text-green'}>{money(t.outstanding)}</strong></td><td><span className={'badge ' + (!pending ? 'green' : late ? 'amber' : 'blue')}>{t.cancelled_at ? 'Cancelada' : !pending ? 'Quitada' : late ? 'Vencida' : Number(t.paid) > 0 ? 'Parcial' : 'Em aberto'}</span></td><td>{pending && <button className="text-button" onClick={() => pay(t)}>{t.nature === 'RECEIVABLE' ? 'Receber' : 'Pagar'}</button>}</td></tr>; })}</tbody></table></div>;
+  return !titles.length ? <Empty text="Nenhuma conta encontrada." /> : <div className="table-wrap"><table><thead><tr><th>Pessoa / origem</th><th>Vencimento</th><th>Total</th><th>Em aberto</th><th>Situação</th><th /></tr></thead><tbody>{titles.map(t => { const pending = Number(t.outstanding) > 0; const late = pending && t.due_date < today(); return <tr key={t.id}><td><strong>{t.party_name}</strong><small>Conta #{t.id} · {t.sale_id ? 'Venda #' + t.sale_id : t.purchase_id ? 'Compra #' + t.purchase_id : t.opening_id ? 'Saldo inicial #' + t.opening_id : 'Despesa #' + t.expense_id}</small>{showIssuedDate && t.issued_at && <small>Lançada em {date(t.issued_at)}</small>}
+      {t.sale_id != null && <SaleItemsButton id={t.sale_id} customer={t.party_name} />}
+    </td><td>{date(t.due_date)}</td><td>{money(t.amount)}<small>Baixado: {money(t.paid)}</small></td><td><strong className={pending ? 'text-warn' : 'text-green'}>{money(t.outstanding)}</strong></td><td><span className={'badge ' + (!pending ? 'green' : late ? 'amber' : 'blue')}>{t.cancelled_at ? 'Cancelada' : !pending ? 'Quitada' : late ? 'Vencida' : Number(t.paid) > 0 ? 'Parcial' : 'Em aberto'}</span></td><td>{pending && <button className="text-button" onClick={() => pay(t)}>{t.nature === 'RECEIVABLE' ? 'Receber' : 'Pagar'}</button>}</td></tr>; })}</tbody></table></div>;
 }
 
 export function FinancePage({ revision, saved }: { revision: number; saved: () => void }) {

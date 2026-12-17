@@ -102,6 +102,15 @@ public class TradeService {
     }
     @Transactional
     public Mono<Map<String,Long>> confirm(boolean sale,String key,Trade trade,String actor) {
+        return post(sale,key,trade,actor,null,null);
+    }
+
+    @Transactional
+    public Mono<Map<String,Long>> confirmEdit(boolean sale,String key,Trade trade,String actor,long original,long correction) {
+        return post(sale,key,trade,actor,sale?null:original,correction);
+    }
+
+    private Mono<Map<String,Long>> post(boolean sale,String key,Trade trade,String actor,Long editedPurchase,Long correction) {
         trade.items().forEach(Item::validateBoxes);
         Rules.require(!sale || trade.partyId()!=null,"Informe o cliente da venda.");
         if (sale) {
@@ -167,14 +176,60 @@ public class TradeService {
                         return stock.receive(item.productId(),quantityReceived,acquisitionCost)
                             .then(sql.insert("INSERT INTO purchase_items(purchase_id,product_id,quantity,unit_price,total,gain_per_box_kg,gain_box_weight_kg,gain_kg) VALUES(:doc,:product,:quantity,:price,:total,:gainPerBox,NULLIF(:gainWeight,0),:gain)",
                                 Map.of("doc",id,"product",item.productId(),"quantity",item.quantity(),"price",item.unitPrice(),"total",item.total(),"gainPerBox",gainPerBox,"gainWeight",gainWeight,"gain",gain)))
-                            .flatMap(itemId -> saveBoxes("purchase_items",itemId,item).then(stock.createLot(item.productId(),"PURCHASE",id,now,item.suggestedPrice()).flatMap(lot -> stock.movement(item.productId(),"PURCHASE",quantityReceived,acquisitionCost,itemId,lot,now,actor))))
+                            .flatMap(itemId -> saveBoxes("purchase_items",itemId,item).then(purchaseLot(item,id,now,editedPurchase).flatMap(lot -> stock.movement(item.productId(),"PURCHASE",quantityReceived,acquisitionCost,itemId,lot,now,actor))))
                             .thenReturn(BigDecimal.ZERO);
                     }).reduce(BigDecimal.ZERO,BigDecimal::add)
                     .flatMap(costTotal -> sale ? sql.update("UPDATE sales SET cost_total=:cost WHERE id=:id",Map.of("cost",costTotal,"id",id)).thenReturn(id) : Mono.just(id))
                     .flatMap(doc -> total.signum()==0 ? Mono.just(id) : finance.tradeTitle(sale,doc,trade.partyId(),total,trade.dueDate(),now))
-                    .flatMap(title -> paidAmount.signum()==0 ? Mono.just(id) : finance.settle(List.of(new FinanceService.Allocation(title,paidAmount)),trade.method(),now,actor).thenReturn(id)));
+                    .flatMap(title -> settleTrade(title,paidAmount,trade.method(),now,actor,correction,sale).thenReturn(id)));
         }));
     }
+
+    // Payments entered after issuance can cover several documents. Only the
+    // reversed share of this document is reapplied, preserving its method.
+    private Mono<Void> settleTrade(long title,BigDecimal paid,String method,java.time.LocalDateTime now,
+                                   String actor,Long correction,boolean sale) {
+        if(correction==null) return settleAmount(title,paid,method,now,actor);
+        String table=sale?"sales":"purchases",column=sale?"sale_id":"purchase_id";
+        return sql.all("""
+            SELECT r.amount,s.method,s.id FROM allocation_reversals r
+            JOIN settlements s ON s.id=r.settlement_id JOIN financial_titles t ON t.id=r.title_id
+            JOIN %s d ON d.id=t.%s WHERE r.correction_id=:c AND (s.occurred_at<>d.occurred_at OR s.reapplied_from IS NOT NULL) ORDER BY s.id
+            """.formatted(table,column),Map.of("c",correction)).collectList().flatMap(rows -> {
+                BigDecimal later=rows.stream().map(r -> Sql.decimal(r,"amount")).reduce(BigDecimal.ZERO,BigDecimal::add);
+                if(paid.compareTo(later)<0) throw Rules.conflict("Há baixas posteriores de R$ "+
+                    later.toPlainString().replace('.',',')+". Inclua esse valor no total pago ou revise as baixas no Financeiro.");
+                return settleAmount(title,paid.subtract(later),method,now,actor)
+                    .thenMany(Flux.fromIterable(rows).concatMap(r -> finance.settle(
+                        List.of(new FinanceService.Allocation(title,Sql.decimal(r,"amount"))),(String)r.get("method"),now,actor)
+                        .flatMap(id -> sql.update("UPDATE settlements SET reapplied_from=:previous WHERE id=:id",
+                            Map.of("previous",r.get("id"),"id",id))))).then();
+            });
+    }
+
+    private Mono<Void> settleAmount(long title,BigDecimal amount,String method,java.time.LocalDateTime now,String actor) {
+        return amount.signum()==0 ? Mono.empty() :
+            finance.settle(List.of(new FinanceService.Allocation(title,amount)),method,now,actor).then();
+    }
+
+    private Mono<Long> purchaseLot(Item item,long id,java.time.LocalDateTime now,Long previous) {
+        var fresh=stock.createLot(item.productId(),"PURCHASE",id,now,item.suggestedPrice());
+        if(previous==null) return fresh;
+        return sql.one("""
+            SELECT l.id,l.origin FROM purchase_items i JOIN stock_movements m ON m.purchase_item_id=i.id
+            JOIN stock_lots l ON l.product_id=i.product_id AND (l.id=m.lot_id OR (m.lot_id IS NULL AND l.origin='PREVIOUS'))
+            WHERE i.purchase_id=:doc AND i.product_id=:p FOR UPDATE
+            """,
+            Map.of("doc",previous,"p",item.productId())).flatMap(row -> {
+                long lot=Sql.id(row,"id");
+                if("PREVIOUS".equals(row.get("origin"))) return Mono.just(lot);
+                var params=new HashMap<String,Object>(Map.of("lot",lot,"doc",id));
+                params.put("price",item.suggestedPrice());
+                return sql.update("UPDATE stock_lots SET origin_id=:doc,suggested_price=COALESCE(:price,suggested_price) WHERE id=:lot",params)
+                    .thenReturn(lot);
+            }).switchIfEmpty(fresh);
+    }
+
     private Map<Long,BigDecimal> allocatePurchaseCost(List<Item> items,BigDecimal subtotal,BigDecimal total) {
         var result=new HashMap<Long,BigDecimal>();
         BigDecimal runningSubtotal=BigDecimal.ZERO;
@@ -204,9 +259,9 @@ public class TradeService {
         Rules.require((from==null)==(to==null),"Informe as duas datas do período.");
         if(from!=null) Rules.require(!from.isAfter(to) && java.time.temporal.ChronoUnit.DAYS.between(from,to)<=3660,"Informe um período válido de até dez anos.");
         String table=sale?"sales":"purchases",partyTable=sale?"customers":"suppliers",party=sale?"customer_id":"supplier_id",doc=sale?"sale_id":"purchase_id";
-        String base="SELECT d.*,c.id AS correction_id,r.source_id AS replacement_id,c.occurred_at AS cancelled_at,COALESCE(p.name,'Fornecedor não informado') AS party_name,(SELECT SUM(i.quantity) FROM "+(sale?"sale_items":"purchase_items")+" i WHERE i."+doc+"=d.id) AS quantity "
+        String base="SELECT d.*,COALESCE(p.name,'Fornecedor não informado') AS party_name,(SELECT SUM(i.quantity) FROM "+(sale?"sale_items":"purchase_items")+" i WHERE i."+doc+"=d.id) AS quantity "
             +(sale?"":",d.total+d.discount_amount-d.purchase_expenses_total AS gross_total,(SELECT COALESCE(SUM(i.gain_kg),0) FROM purchase_items i WHERE i.purchase_id=d.id) AS gain_kg ")
-            +"FROM "+table+" d LEFT JOIN corrections c ON c.kind='"+(sale?"SALE":"PURCHASE")+"' AND c.source_id=d.id LEFT JOIN correction_replacements r ON r.correction_id=c.id LEFT JOIN "+partyTable+" p ON p.id=d."+party+" WHERE (COALESCE(p.name,'Fornecedor não informado') LIKE :q ESCAPE '!' OR CAST(d.id AS CHAR) LIKE :q ESCAPE '!')";
+            +"FROM "+table+" d LEFT JOIN corrections c ON c.kind='"+(sale?"SALE":"PURCHASE")+"' AND c.source_id=d.id LEFT JOIN "+partyTable+" p ON p.id=d."+party+" WHERE c.id IS NULL AND (COALESCE(p.name,'Fornecedor não informado') LIKE :q ESCAPE '!' OR CAST(d.id AS CHAR) LIKE :q ESCAPE '!')";
         var params=new HashMap<String,Object>();
         params.put("q",page.like());
         String window="";
@@ -215,15 +270,11 @@ public class TradeService {
             params.put("to",Rules.start(to.plusDays(1)));
             window=" AND d.occurred_at>=:from AND d.occurred_at<:to";
         }
-        return sql.page(base+window,"d.id DESC",params,page).flatMap(result -> {
-            String freight=sale ? "0" : "freight_amount";
-            String expenses=sale ? "0" : "purchase_expenses_total";
-            String gain=sale ? "0" : "gain_kg";
-            String events="SELECT total,quantity,"+gain+" AS gain_kg,gross_total,discount_amount,"+freight+" AS freight_amount,"+expenses+" AS purchase_expenses_total,occurred_at AS event_at,0 AS reversal FROM ("+base+") originals "
-                +"UNION ALL SELECT -total,-quantity,-"+gain+",-gross_total,-discount_amount,-"+freight+",-"+expenses+",cancelled_at,1 FROM ("+base+") cancelled WHERE correction_id IS NOT NULL";
-            String filter=from==null ? "" : " WHERE event_at>=:from AND event_at<:to";
-            return sql.one("SELECT COALESCE(SUM(total),0) AS total,COALESCE(SUM(quantity),0) AS quantity,COALESCE(SUM(gain_kg),0) AS gain_kg,COALESCE(SUM(gross_total),0) AS gross_total,COALESCE(SUM(discount_amount),0) AS discount_amount,COALESCE(SUM(freight_amount),0) AS freight_amount,COALESCE(SUM(purchase_expenses_total),0) AS purchase_expenses_total,"
-                +"COALESCE(SUM(IF(reversal=0,total,0)),0) AS registered_total,COALESCE(SUM(IF(reversal=1,-total,0)),0) AS reversed_total,COALESCE(SUM(IF(reversal=1,-quantity,0)),0) AS reversed_quantity FROM ("+events+") events"+filter,params)
+        String visible=base+window;
+        return sql.page(visible,"d.id DESC",params,page).flatMap(result -> {
+            String extra=sale ? "" : ",COALESCE(SUM(gain_kg),0) AS gain_kg,COALESCE(SUM(freight_amount),0) AS freight_amount,COALESCE(SUM(purchase_expenses_total),0) AS purchase_expenses_total";
+            return sql.one("SELECT COALESCE(SUM(total),0) AS total,COALESCE(SUM(quantity),0) AS quantity,COALESCE(SUM(gross_total),0) AS gross_total,COALESCE(SUM(discount_amount),0) AS discount_amount"
+                +extra+" FROM ("+visible+") visible",params)
                 .map(summary -> new PageResult(result.items(),result.page(),result.size(),result.total(),result.totalPages(),result.hasNext(),result.hasPrevious(),summary));
         });
     }
@@ -239,8 +290,8 @@ public class TradeService {
         return sql.one("""
             SELECT d.*, t.due_date, c.id AS correction_id,
                 COALESCE(SUM(a.amount),0) AS paid_amount,
-                COALESCE(SUM(CASE WHEN s.occurred_at<>d.occurred_at THEN a.amount ELSE 0 END),0) AS later_paid,
-                MAX(CASE WHEN s.occurred_at=d.occurred_at THEN s.method END) AS payment_method
+                COALESCE(SUM(CASE WHEN s.occurred_at<>d.occurred_at OR s.reapplied_from IS NOT NULL THEN a.amount ELSE 0 END),0) AS later_paid,
+                MAX(CASE WHEN s.occurred_at=d.occurred_at AND s.reapplied_from IS NULL THEN s.method END) AS payment_method
             FROM %s d
             LEFT JOIN financial_titles t ON t.%s=d.id
             LEFT JOIN allocation_events a ON a.title_id=t.id
@@ -252,8 +303,6 @@ public class TradeService {
             .switchIfEmpty(Mono.error(Rules.missing("Lançamento não encontrado.")))
             .doOnNext(document -> {
                 if(document.get("correction_id")!=null) throw Rules.conflict("Este lançamento já foi cancelado ou substituído.");
-                if(Sql.decimal(document,"later_paid").signum()>0)
-                    throw Rules.conflict("Este lançamento tem pagamentos ou recebimentos feitos depois do registro. Use o fluxo de correção para revisar essas baixas.");
             });
     }
 

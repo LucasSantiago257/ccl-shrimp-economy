@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import assert from 'node:assert/strict';
 
 // Run only against the isolated Docker test project.
-const base = 'http://127.0.0.1:15141';
+const base = 'http://127.0.0.1:15145';
 const browser = await chromium.launch({ channel: 'msedge', headless: true });
 const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
 
@@ -54,7 +54,14 @@ try {
   const sale = { ...payment, partyId: customer, paidAmount: '50', discountAmount: '10', items: [line] };
   const { id: saleId } = await post('sales', sale);
   assert.deepEqual(await lots(), []);
-  await post('purchases/' + updated.id + '/edit', editPurchase, 409);
+  const revise = (id, quantity, unitPrice='30', status=200) => post('purchases/'+id+'/edit', {
+    reason:'Conferência do lote', trade:{...purchase,items:[{productId,quantity,unitPrice}]}
+  },status);
+  await revise(updated.id,'9','30',409);
+  const full = await revise(updated.id,'10');
+  assert.deepEqual(await lots(), []);
+  assert.equal((await get('/api/v1/purchases/'+full.id+'/edit')).items[0].lot_id,lot.id);
+  await post('corrections/PURCHASE/'+full.id,{reason:'Ainda há vendas ativas'},409);
 
   const path = 'sales/' + saleId + '/edit';
   const draft = await get('/api/v1/' + path);
@@ -81,8 +88,9 @@ try {
   await dialog.getByRole('button', { name: 'Salvar alterações' }).click();
   await dialog.waitFor({ state: 'hidden' });
   const history = (await get('/api/v1/sales?q=' + encodeURIComponent(customerName))).items;
-  const original = history.find(row => row.id === saleId);
-  const corrected = history.find(row => row.id === original.replacement_id);
+  assert.equal(history.length,1);
+  const [corrected] = history;
+  assert.notEqual(corrected.id,saleId);
   assert.equal(Number(corrected.total), 540);
   assert.equal(Number(corrected.cost_total), 300);
   assert.equal(Number((await get('/api/v1/sales/' + corrected.id + '/edit')).document.paid_amount), 50);
@@ -92,10 +100,58 @@ try {
   const titles = await get('/api/v1/titles?nature=RECEIVABLE&openOnly=true&customerId=' + customer);
   const title = titles.items.find(row => row.sale_id === corrected.id);
   await post('settlements', { method: 'PIX', allocations: [{ titleId: title.id, amount: '25' }] });
-  const blocked = await context.request.get(base + '/api/v1/sales/' + corrected.id + '/edit');
-  assert.equal(blocked.status(), 409);
-
-  console.log('Edição de compra e venda, lançamento dependente, lote esgotado, pagamentos e reversão de falhas verificados.');
+  const expanded=await revise(full.id,'20','40');
+  assert.equal(Number((await lots())[0].quantity),10);
+  assert.equal(Number((await get('/api/v1/sales/'+corrected.id+'/edit')).document.cost_total),400);
+  const {id:target}=await post('products',{name:'Filé '+suffix,suggestedPrice:'90',minimumStock:'0',active:true});
+  await post('processing',{sourceProductId:productId,targetProductId:target,inputKg:'6',outputKg:'4',lotId:lot.id});
+  await post('stock/losses',{productId,lotId:lot.id,quantity:'1',reason:'Avaria no lote'});
+  const [fillet]=await get('/api/v1/stock/lots?productId='+target);
+  const derived=await post('sales',{...payment,partyId:customer,items:[{productId:target,quantity:'2',unitPrice:'120',lotId:fillet.id}]});
+  const later=await post('sales',{...payment,partyId:customer,items:[{productId,quantity:'3',unitPrice:'60',lotId:lot.id}]});
+  assert.deepEqual(await lots(),[]);
+  const revised=await post('sales/'+corrected.id+'/edit',{reason:'Reduzir quantidade',trade:{
+    ...sale,paidAmount:'75',items:[{productId,quantity:'8',lotId:lot.id,unitPrice:'50'}]}});
+  assert.equal(Number((await lots())[0].quantity),2);
+  const draft2=(await get('/api/v1/sales/'+revised.id+'/edit')).document;
+  assert.equal(Number(draft2.paid_amount),75);
+  assert.equal(Number(draft2.later_paid),25);
+  const unrelated=await post('purchases',purchase);
+  await revise(expanded.id,'17.999','20',409);
+  const final=await revise(expanded.id,'18','20');
+  const saleCost=async id=>Number((await get('/api/v1/sales/'+id+'/edit')).document.cost_total);
+  assert.equal(await saleCost(derived.id),60);
+  assert.equal(await saleCost(later.id),60);
+  assert.equal(await saleCost(revised.id),160);
+  const [other]=await lots();
+  assert.equal(other.origin_id,unrelated.id);
+  await post('corrections/PURCHASE/'+unrelated.id,{reason:'Cancelar outro lote'});
+  assert.equal((await get('/api/v1/purchases?q='+unrelated.id)).items.some(d=>d.id===unrelated.id),false);
+  const result=await report();
+  assert.equal(Number(result.metrics.received)-Number(before.received),75);
+  assert.equal(Number(result.metrics.cost_of_goods)-Number(before.cost_of_goods),280);
+  assert.equal(Number(result.metrics.losses)-Number(before.losses),20);
+  assert.equal(Number(result.stock.find(x=>x.id===target).stock_value),60);
+  assert.equal(Number(result.stock.find(x=>x.id===productId).stock_value),0);
+  assert.equal(Number((await get('/api/v1/purchases/'+final.id+'/edit')).document.total),360);
+  const movements=await get('/api/v1/stock/movements?productId='+productId);
+  assert.equal(movements.total,5);
+  assert.equal(Number(movements.items.find(m=>m.type==='LOSS').value_delta),-20);
+  const currentTitles=async()=> (await get('/api/v1/titles?nature=RECEIVABLE&customerId='+customer)).items;
+  const active=await currentTitles();
+  assert.equal(active.length,3);
+  await post('settlements',{method:'CARD',allocations:[{titleId:active.find(t=>t.sale_id===revised.id).id,amount:'12'},
+    {titleId:active.find(t=>t.sale_id===later.id).id,amount:'15'}]});
+  const editedAgain=await post('sales/'+revised.id+'/edit',{reason:'Corrigir preço',trade:{
+    ...sale,paidAmount:'87',items:[{productId,quantity:'8',lotId:lot.id,unitPrice:'55'}]}});
+  const titlesAfter=await currentTitles();
+  assert.equal(Number(titlesAfter.find(t=>t.sale_id===later.id).paid),15);
+  assert.equal(Number(titlesAfter.find(t=>t.sale_id===editedAgain.id).paid),87);
+  const receipts=await get('/api/v1/settlements?customerId='+customer);
+  assert.equal(receipts.items.reduce((sum,row)=>sum+Number(row.remaining_amount),0),102);
+  assert.equal(receipts.items.filter(row=>row.method==='CARD').length,2);
+  assert.equal(Number((await report()).metrics.received)-Number(before.received),102);
+  console.log('Edições com lote esgotado, baixas, perdas, beneficiamento, custos e históricos verificadas.');
 } finally {
   await browser.close();
 }

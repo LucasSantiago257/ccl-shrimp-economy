@@ -83,8 +83,8 @@ public class CorrectionService {
 
     private Mono<List<Map<String,Object>>> dependencies(List<Map<String,Object>> movements) {
         return Flux.fromIterable(movements).concatMap(m ->
-            sql.all("SELECT n.id,n.type,n.product_id,COALESCE(s.sale_id,p.purchase_id,n.processing_id,n.id) AS source_id FROM stock_movements n LEFT JOIN sale_items s ON s.id=n.sale_item_id LEFT JOIN purchase_items p ON p.id=n.purchase_item_id LEFT JOIN correction_stock r ON r.movement_id=n.id WHERE n.product_id=:product AND (:lot=0 OR n.lot_id=:lot) AND n.id>:id AND r.id IS NULL ORDER BY n.id DESC",
-                Map.of("product",m.get("product_id"),"lot",m.get("lot_id")==null?0:m.get("lot_id"),"id",m.get("id")))).collectList();
+            sql.all("SELECT n.id,n.type,n.product_id,COALESCE(s.sale_id,p.purchase_id,n.processing_id,n.id) AS source_id FROM stock_movements n LEFT JOIN sale_items s ON s.id=n.sale_item_id LEFT JOIN purchase_items p ON p.id=n.purchase_item_id LEFT JOIN correction_stock r ON r.movement_id=n.id WHERE n.product_id=:product AND (:lot=0 OR n.lot_id=:lot) AND (n.id>:id OR (:receipt=1 AND n.quantity_delta<0 AND :lot<>0)) AND (:lot=0 OR n.type<>'PURCHASE') AND r.id IS NULL ORDER BY n.id DESC",
+                Map.of("receipt","PURCHASE".equals(m.get("type"))?1:0,"product",m.get("product_id"),"lot",m.get("lot_id")==null?0:m.get("lot_id"),"id",m.get("id")))).collectList();
     }
 
     @Transactional(readOnly=true)
@@ -109,19 +109,26 @@ public class CorrectionService {
         Rules.require(request.reason().trim().length()>=5,"Informe um motivo com pelo menos cinco caracteres.");
         var payload=Map.of("kind",kind,"sourceId",id,"reason",request.reason());
         return idempotency.run(key,"CORRECTION",payload,actor,() ->
-            periods.requireOpenDay().flatMap(now -> performCancellation(kind,id,request.reason().trim(),actor,now)));
+            periods.requireOpenDay().flatMap(now -> performCancellation(kind,id,request.reason().trim(),actor,now,false)));
     }
 
-    private Mono<Long> performCancellation(Kind kind,long id,String reason,String actor,LocalDateTime now) {
+    // Only called inside the replacement transaction. A purchase keeps its lot until
+    // the replacement receipt has been posted and all dependent costs recalculated.
+    Mono<Long> beginEdit(Kind kind,long id,String reason,String actor,LocalDateTime now) {
+        Rules.require(reason.trim().length()>=5,"Informe o motivo da edição.");
+        return performCancellation(kind,id,reason.trim(),actor,now,true);
+    }
+
+    private Mono<Long> performCancellation(Kind kind,long id,String reason,String actor,LocalDateTime now,boolean editing) {
         return source(kind,id).flatMap(original -> {
             if(kind==Kind.PAYMENT) Rules.require(Sql.decimal(original,"remaining_amount").signum()>0,"Este pagamento já foi integralmente estornado.");
             return requireUncancelled(kind,id);
-        }).then(movements(kind,id)).flatMap(stock -> dependencies(stock).flatMap(later -> {
+        }).then(movements(kind,id)).flatMap(stock -> (editing ? Mono.just(List.of()) : dependencies(stock)).flatMap(later -> {
             if(!later.isEmpty()) throw Rules.conflict("Há movimentos posteriores deste produto. Corrija-os primeiro, do mais recente para o mais antigo. Consulte a prévia.");
             return sql.insert("INSERT INTO corrections(kind,source_id,reason,occurred_at,created_by) VALUES(:kind,:id,:reason,:at,:actor)",
                 Map.of("kind",kind.name(),"id",id,"reason",reason,"at",now,"actor",actor))
                 .flatMap(correctionId -> reversePayments(correctionId,kind,id)
-                    .thenMany(Flux.fromIterable(stock).concatMap(m -> reverseStock(correctionId,m)))
+                    .thenMany(Flux.fromIterable(editing && kind==Kind.PURCHASE ? List.<Map<String,Object>>of() : stock).concatMap(m -> reverseStock(correctionId,m)))
                     .then(Mono.just(correctionId)));
         }));
     }

@@ -29,7 +29,12 @@ public class StockOperations {
         return sql.all("SELECT *,IF(quantity=0,0,stock_value/quantity) AS unit_cost FROM stock_lots WHERE product_id=:p AND (:history=1 OR quantity>0) AND (origin<>'PREVIOUS' OR quantity>0) ORDER BY received_at,id", Map.of("p",product,"history",history?1:0));
     }
     public Mono<PageResult> movements(long productId,PageQuery page) {
-        return sql.page("SELECT m.*,p.name AS product_name,c.id AS cancelled_by_correction FROM stock_events m LEFT JOIN correction_stock cs ON cs.movement_id=m.source_movement_id LEFT JOIN corrections c ON c.id=cs.correction_id JOIN products p ON p.id=m.product_id WHERE (:product=0 OR m.product_id=:product) AND (p.name LIKE :q ESCAPE '!' OR p.code LIKE :q ESCAPE '!' OR m.reason LIKE :q ESCAPE '!')",
+        return sql.page("SELECT m.id,m.type,m.product_id,m.quantity_delta,COALESCE(src.value_delta,m.value_delta) AS value_delta,"
+            +"m.reason,m.occurred_at,m.created_by,m.event_key,p.name AS product_name FROM stock_events m "
+            +"LEFT JOIN stock_movements src ON src.id=m.source_movement_id LEFT JOIN correction_stock cs ON cs.movement_id=src.id "
+            +"JOIN products p ON p.id=m.product_id WHERE cs.id IS NULL AND m.correction_id IS NULL "
+            +"AND (m.type<>'OPENING' OR (m.quantity_delta>0 AND NOT EXISTS(SELECT 1 FROM opening_stock os JOIN opening_reversals r ON r.opening_id=os.opening_id WHERE os.id=m.id))) "
+            +"AND (:product=0 OR m.product_id=:product) AND (p.name LIKE :q ESCAPE '!' OR p.code LIKE :q ESCAPE '!' OR m.reason LIKE :q ESCAPE '!')",
             "m.occurred_at DESC,m.id DESC,m.event_key",Map.of("product",productId,"q",page.like()),page);
     }
 }

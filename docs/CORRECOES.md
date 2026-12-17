@@ -10,7 +10,17 @@ Cada correção é uma transação reativa sob business_guard, com a mesma polí
 
 Cancelar uma compra, venda ou despesa estorna os valores já pagos automaticamente na mesma transação. A V6 registra cada parcela estornada em allocation_reversals, vinculada à correção. Em pagamentos compartilhados, as alocações de outros documentos permanecem pagas. Cancelar o pagamento separadamente estorna somente as parcelas ainda ativas.
 
-Antes de cancelar um documento que alterou estoque, todos os movimentos posteriores ativos de cada produto devem estar corrigidos. O cancelamento em ordem inversa restaura o valor exato de cada movimento, incluindo consumo pelo custo médio e perdas. Produtos inativos também podem ter seus erros cancelados. Quantidade e valor negativos são recusados. Se qualquer item falhar, nenhum saldo ou estorno é confirmado.
+O cancelamento direto continua verificando as dependências do lote. Uma compra com saídas ativas não pode ser cancelada, inclusive quando sua última edição foi posterior às saídas.
+
+### Edição de compras e vendas
+
+Uma edição substitui o documento na data da correção dentro de uma única transação. A venda libera suas quantidades antes de consumir os lotes escolhidos. A compra mantém o identificador interno e a data de recebimento de cada lote mantido, vinculando-o ao novo documento. O novo peso com ganho deve cobrir as saídas ativas de cada lote. Um item só pode ser removido se não tiver consumo ativo.
+
+A V22 registra diferenças de custo por movimento em lot_cost_changes. O custo é redistribuído entre saídas ativas na ordem dos movimentos, incluindo perdas e a cadeia de beneficiamentos. As consultas históricas reconhecem as diferenças na data da edição. Os snapshots existentes permanecem inalterados.
+
+Para compras anteriores à separação por lotes, o saldo continua agrupado em Saldo anterior. A V24 conserva a posição da entrada original ao editar repetidamente. O sistema reprocessa as saídas desse saldo em ordem de lançamento e rejeita falta de peso em qualquer etapa.
+
+O valor pago informado inclui as baixas posteriores. A parcela de cada baixa vinculada ao documento é reaplicada com o mesmo método e referência ao pagamento anterior em settlements.reapplied_from (V23). As demais parcelas de pagamentos compartilhados permanecem intactas. Um valor abaixo dessas baixas requer revisão no Financeiro.
 
 O substituto deve ser outro registro do mesmo tipo, criado a partir do instante do cancelamento, ativo e ainda sem vínculo de substituição. O vínculo é único e permanente. Uma correção posterior do substituto forma uma cadeia auditável.
 
@@ -25,11 +35,11 @@ Todas as rotas são autenticadas. POST exige CSRF e Idempotency-Key.
 - POST /api/v1/corrections/{id}/replacement recebe {"sourceId":456} e retorna o ID da correção.
 - POST /api/v1/corrections/{id}/replacement/new recebe os campos normais do tipo original e retorna o ID do novo lançamento. A criação e o vínculo são confirmados juntos. Se o vínculo falhar, o documento, estoque, título e pagamentos do novo registro são revertidos.
 
-kind aceita SALE, PURCHASE, EXPENSE, PAYMENT ou LOSS. Para LOSS, o ID é o movimento original de perda. O estado de cancelamento nas listas é indicado por correction_id. Nos movimentos de estoque, correction_id identifica o próprio evento de estorno e cancelled_by_correction identifica a correção do movimento de origem.
+kind aceita SALE, PURCHASE, EXPENSE, PAYMENT ou LOSS. Para LOSS, o ID é o movimento original de perda.
 
 Compras e vendas aceitam from/to inclusivos no fuso America/Bahia. As duas datas são opcionais em conjunto. Sem elas, permanece disponível todo o histórico. São aceitos intervalos de até dez anos. O envelope paginado inclui summary com total e quantity líquidos, gross_total, discount_amount, registered_total, reversed_total e reversed_quantity de todos os registros do filtro.
 
-A lista exibe os documentos emitidos no intervalo. Os totais somam os eventos do intervalo, incluindo estornos de documentos emitidos antes dele. A busca por pessoa ou ID aplica-se tanto à lista quanto aos totais. Os valores são consistentes com o relatório para o mesmo período sem busca adicional.
+Compras e vendas mostram somente documentos ativos. A busca, os totais e a paginação usam o mesmo filtro. O histórico operacional de estoque e pagamentos oculta estornos e exibe as parcelas ativas. Em Correções é possível consultar os documentos substituídos e cancelados. Os relatórios e fechamentos mantêm os eventos na data de cada ajuste, portanto podem diferir das listas quando a correção e o documento são de períodos diferentes.
 
 ## Snapshots
 

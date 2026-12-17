@@ -10,8 +10,8 @@ $variables = @{
     CORRECTION_DB_TEST = 'true'
     DB_USER = $config['MYSQL_USER']
     DB_PASSWORD = $config['MYSQL_PASSWORD']
-    APP_ADMIN_USERNAME = $config['APP_ADMIN_USERNAME']
-    APP_ADMIN_PASSWORD = $config['APP_ADMIN_PASSWORD']
+    APP_ADMIN_USERNAME = 'correction-qa'
+    APP_ADMIN_PASSWORD = ([guid]::NewGuid().ToString('N') + 'Aa1!')
 }
 $previous = @{}
 foreach ($name in $variables.Keys) { $previous[$name] = [Environment]::GetEnvironmentVariable($name, 'Process') }

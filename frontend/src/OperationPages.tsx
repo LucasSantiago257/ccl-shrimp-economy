@@ -79,7 +79,11 @@ export function TradesPage({ sale, revision, saved }: { sale: boolean; revision:
       <TradeEditor sale={sale} path={`${path}/${editing.id}/edit`} partyName={editing.party_name} revision={revision}
         done={() => { setEditing(null); saved(); }} />
     </Modal>}
-    {detail && <Modal title={detail.title} close={() => setDetail(null)}><div className="document-totals"><span>Subtotal <strong>{money(detail.document.gross_total ?? detail.document.total)}</strong></span><span>Desconto <strong>{money(detail.document.discount_amount || 0)}</strong></span>{!sale && purchaseExpenseFields.filter(([key]) => Number(detail.document[key])>0).map(([key,,label]) => <span key={key}>{label} <strong>{money(detail.document[key])}</strong></span>)}
+    {detail && <Modal title={detail.title} close={() => setDetail(null)}><div className="document-totals"><span>Subtotal <strong>{money(detail.document.gross_total ?? detail.document.total)}</strong></span><span>Desconto <strong>{money(detail.document.discount_amount || 0)}</strong></span>{!sale && purchaseExpenseFields.filter(([key,field]) => Number(detail.document[key])>0 || detail.document[`${field}_per_kg`]!=null)
+      .map(([key,field,label]) => {
+        const rate=detail.document[`${field}_per_kg`];
+        return <span key={key}>{label} {rate!=null && <span>({money(rate)}/kg)</span>} <strong>{money(detail.document[key])}</strong></span>;
+      })}
       <span>{sale ? 'Total da venda' : 'Total da compra'} <strong>{money(detail.document.total)}</strong></span></div><div className="table-wrap"><table><thead><tr><th>Produto</th><th>{sale ? 'Quantidade' : 'Peso pago'}</th>{!sale && <><th>Ganho</th><th>Peso recebido</th></>}<th>Preço / kg</th><th>Subtotal do item</th>{!sale && <th>Custo no estoque</th>}</tr></thead><tbody>{detail.items.map(i => <tr key={i.id}><td>{i.product_name}{i.lot_origin && <small>{i.lot_origin==='PURCHASE'?'Entrega #'+i.delivery_id:i.lot_origin==='PROCESS'?'Beneficiamento #'+i.delivery_id:i.lot_origin==='OPENING'?'Saldo inicial':'Saldo anterior'}</small>}</td><td>{kg(i.quantity)}{i.box_count && <small>{Number(i.box_count).toLocaleString('pt-BR', {maximumFractionDigits:3})} caixa(s) de {kg(i.box_weight_kg)}</small>}</td>{!sale && <><td>{kg(i.gain_kg ?? 0)}{Number(i.gain_per_box_kg)>0 && <small>{kg(i.gain_per_box_kg)} por caixa de {kg(i.gain_box_weight_kg)}</small>}</td>
       <td>{kg(Number(i.quantity)+Number(i.gain_kg ?? 0))}</td></>}<td>{money(i.unit_price)}</td><td>{money(i.total)}</td>{!sale && <td>{money(i.acquisition_cost ?? i.total)}</td>}</tr>)}</tbody></table></div></Modal>}</>;
 }
@@ -110,20 +114,37 @@ function TradeForm({ sale, path, revision, done, initial, partyName }: {
   const [discount, setDiscount] = useState(String(initial?.document.discount_amount ?? 0));
   const subtotal = items.reduce((sum, i) => sum + Math.round((Number(quantityKg(i)) * Number(i.unitPrice) + Number.EPSILON) * 100) / 100, 0);
   const [showExpenses,setShowExpenses] = useState(false);
-  const [expenses,setExpenses] = useState(() => purchaseExpenseFields.map(([key]) => String(initial?.document[key] ?? '')));
-  const validExpenses = expenses.every(value => value === '' || /^\d{1,12}(\.\d{1,2})?$/.test(value));
-  const expenseTotal = expenses.reduce((sum,value) => sum + Math.round(Number(value || 0)*100),0) / 100;
+  const [expenses,setExpenses] = useState(() => purchaseExpenseFields.map(([key,field]) => {
+    const rate=initial?.document[`${field}_per_kg`];
+    return { perKg:rate!=null, value:String(rate ?? initial?.document[key] ?? '') };
+  }));
+  const purchasedGrams=items.reduce((sum,item) => sum+BigInt(quantityKg(item).replace('.','') || '0'),0n);
+  const expenseCents=expenses.map(({perKg,value}) => {
+    if(value!=='' && !/^\d{1,12}(\.\d{1,2})?$/.test(value)) return null;
+    const cents=BigInt(Math.round(Number(value || 0)*100));
+    return perKg ? (cents*purchasedGrams+500n)/1000n : cents;
+  });
+  const validExpenses=expenseCents.every(cents => cents!==null);
+  const expenseTotal=Number(expenseCents.reduce<bigint>((sum,cents) => sum+(cents ?? 0n),0n))/100;
   const total = Math.round((subtotal - Number(discount || 0) + expenseTotal) * 100) / 100;
   function change(row: string, field: keyof DraftItem, value: string) {
     setItems(previous => previous.map(i => i.row === row ? { ...i, [field]: value } : i));
   }
   const canSave = (!sale || !!party) && items.every(i => !!i.productId && (sale ? !!i.lotId && !!quantityKg(i) : !!purchaseWeight(i,i.gainPerBox))) && subtotal > 0 && total >= 0 && Number(discount || 0) >= 0 && Number(discount || 0) <= subtotal && validExpenses && total <= 999999999999.99;
-  function tradePayload(d: FormData) { return { partyId: party ? Number(party) : null, items: items.map(i => ({ productId: Number(i.productId), quantity: quantityKg(i), unitPrice: i.unitPrice, lotId:sale?Number(i.lotId):undefined, suggestedPrice:sale?undefined:i.suggestedPrice, boxCount: i.unit === 'BOX' ? i.quantity : undefined, boxWeightKg: i.unit === 'BOX' ? i.boxWeight : undefined,
+  function tradePayload(d: FormData) {
+    const fixedAmounts:Record<string,string>={};
+    const rates:Record<string,string>={};
+    if(!sale) purchaseExpenseFields.forEach(([,field],index) => {
+      const {perKg,value}=expenses[index];
+      if(perKg) rates[field]=value || '0';
+      else if(Number(value)>0) fixedAmounts[field]=value;
+    });
+    const {freight,...otherExpenses}=fixedAmounts;
+    return { partyId: party ? Number(party) : null, items: items.map(i => ({ productId: Number(i.productId), quantity: quantityKg(i), unitPrice: i.unitPrice, lotId:sale?Number(i.lotId):undefined, suggestedPrice:sale?undefined:i.suggestedPrice, boxCount: i.unit === 'BOX' ? i.quantity : undefined, boxWeightKg: i.unit === 'BOX' ? i.boxWeight : undefined,
     gainPerBoxKg: !sale && Number(i.gainPerBox)>0 ? i.gainPerBox : undefined,
-    gainBoxWeightKg: !sale && i.unit === 'KG' && Number(i.gainPerBox)>0 ? i.boxWeight : undefined })), discountAmount: sale || Number(discount)>0 ? discount || '0' : undefined, freightAmount: !sale && Number(expenses[0])>0 ? expenses[0] : undefined,
-    purchaseExpenses: !sale && expenses.slice(1).some(value => Number(value)>0)
-      ? Object.fromEntries(purchaseExpenseFields.slice(1).map(([,field],index) => [field,expenses[index+1] || '0']))
-      : undefined, paidAmount: paymentMode === 'partial' && total > 0 ? text(d, 'paid') : '0', payInFull: paymentMode === 'full', method: text(d, 'method'), dueDate: text(d, 'due') }; }
+    gainBoxWeightKg: !sale && i.unit === 'KG' && Number(i.gainPerBox)>0 ? i.boxWeight : undefined })), discountAmount: sale || Number(discount)>0 ? discount || '0' : undefined, freightAmount: freight,
+    purchaseExpenses: Object.keys(otherExpenses).length ? otherExpenses : undefined,
+    purchaseExpenseRates: Object.keys(rates).length ? rates : undefined, paidAmount: paymentMode === 'partial' && total > 0 ? text(d, 'paid') : '0', payInFull: paymentMode === 'full', method: text(d, 'method'), dueDate: text(d, 'due') }; }
   return <MutationForm path={path} button={initial ? 'Salvar alterações' : 'Confirmar ' + (sale ? 'venda' : 'compra')}
     valid={canSave} showFooter={!showExpenses} done={done} build={d => initial ? { reason: text(d, 'reason'), trade: tradePayload(d) } : tradePayload(d)}>
     {!sale && <div className="tabs" role="group" aria-label="Seções da compra">
@@ -131,13 +152,26 @@ function TradeForm({ sale, path, revision, done, initial, partyName }: {
       <button type="button" className={showExpenses ? 'selected' : ''} aria-pressed={showExpenses} onClick={() => setShowExpenses(true)}>Despesas de Compra</button>
     </div>}
     {!sale && showExpenses && <>
-      <div className="form-grid">{purchaseExpenseFields.map(([key,,label],index) => <Field key={key} label={label + ' (R$)'}>
-        <input name={key} type="number" min="0" max="999999999999.99" step="0.01" placeholder="0" value={expenses[index]}
-          onChange={e => {
-            const value=e.target.value;
-            setExpenses(previous => previous.map((amount,i) => i===index ? value : amount));
-          }} />
-      </Field>)}</div>
+      <p className="subtle">Peso comprado de todos os itens: <strong>{kg(Number(purchasedGrams)/1000)}</strong>. Esse é o peso usado no cálculo por kg.</p>
+      {purchaseExpenseFields.map(([key,,label],index) => {
+        const expense=expenses[index];
+        const calculated=expenseCents[index];
+        function update(patch: Partial<typeof expense>) {
+          setExpenses(previous => previous.map((amount,i) => i===index ? {...amount,...patch} : amount));
+        }
+        return <div className="form-grid" key={key}>
+          <Field label={`Cálculo de ${label}`}>
+            <select value={expense.perKg ? 'kg' : 'fixed'} onChange={e => update({perKg:e.target.value==='kg'})}>
+              <option value="fixed">Valor fixo</option><option value="kg">Por kg</option>
+            </select>
+          </Field>
+          <Field label={label + (expense.perKg ? ' (R$/kg)' : ' (R$)')}
+            hint={expense.perKg && calculated!==null ? `Total de ${label} na compra: ${money(Number(calculated)/100)}` : undefined}>
+            <input name={key} type="number" min="0" max="999999999999.99" step="0.01" placeholder="0"
+              value={expense.value} onChange={e => update({value:e.target.value})} />
+          </Field>
+        </div>;
+      })}
       <div className="trade-total"><span>Total das despesas da compra</span><strong>{money(expenseTotal)}</strong></div>
       <p className="subtle">Essas despesas entram no total da compra e no custo dos lotes.</p>
       <button type="button" className="button secondary" onClick={() => setShowExpenses(false)}>Voltar para Compra</button>

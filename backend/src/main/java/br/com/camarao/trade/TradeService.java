@@ -51,17 +51,27 @@ public class TradeService {
         }
         public BigDecimal total() { return Rules.money(quantity.multiply(unitPrice)); }
     }
+    private static final List<String> PURCHASE_EXPENSE_FIELDS=List.of("freight","broker","comb","ice","driver","invoice","box");
+
     public record PurchaseExpenses(
         @DecimalMin("0") @Digits(integer=12,fraction=2) BigDecimal broker,
         @DecimalMin("0") @Digits(integer=12,fraction=2) BigDecimal comb,
         @DecimalMin("0") @Digits(integer=12,fraction=2) BigDecimal ice,
         @DecimalMin("0") @Digits(integer=12,fraction=2) BigDecimal driver,
         @DecimalMin("0") @Digits(integer=12,fraction=2) BigDecimal invoice,
-        @DecimalMin("0") @Digits(integer=12,fraction=2) BigDecimal box) {
+        @DecimalMin("0") @Digits(integer=12,fraction=2) BigDecimal box,
+        @JsonInclude(JsonInclude.Include.NON_NULL) @DecimalMin("0") @Digits(integer=12,fraction=2) BigDecimal freight) {
 
-        private Map<String,BigDecimal> amounts() {
-            return Map.of("broker",orZero(broker),"comb",orZero(comb),"ice",orZero(ice),
-                "driver",orZero(driver),"invoice",orZero(invoice),"box",orZero(box));
+        private Map<String,BigDecimal> specifiedAmounts() {
+            var amounts=new HashMap<String,BigDecimal>();
+            amounts.put("broker",broker);
+            amounts.put("comb",comb);
+            amounts.put("ice",ice);
+            amounts.put("driver",driver);
+            amounts.put("invoice",invoice);
+            amounts.put("box",box);
+            amounts.put("freight",freight);
+            return amounts;
         }
     }
 
@@ -75,9 +85,10 @@ public class TradeService {
         @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
         @DecimalMin("0") @Digits(integer=12,fraction=2) BigDecimal discountAmount,
         @JsonInclude(JsonInclude.Include.NON_NULL) @DecimalMin("0") @Digits(integer=12,fraction=2) BigDecimal freightAmount,
-        @JsonInclude(JsonInclude.Include.NON_NULL) @Valid PurchaseExpenses purchaseExpenses) {
+        @JsonInclude(JsonInclude.Include.NON_NULL) @Valid PurchaseExpenses purchaseExpenses,
+        @JsonInclude(JsonInclude.Include.NON_NULL) @Valid PurchaseExpenses purchaseExpenseRates) {
         public Trade(Long partyId,List<Item> items,BigDecimal paidAmount,String method,LocalDate dueDate,Boolean payInFull,BigDecimal discountAmount) {
-            this(partyId,items,paidAmount,method,dueDate,payInFull,discountAmount,null,null);
+            this(partyId,items,paidAmount,method,dueDate,payInFull,discountAmount,null,null,null);
         }
     }
     private final Sql sql;
@@ -104,15 +115,27 @@ public class TradeService {
         Rules.require(trade.items().stream().allMatch(i -> i.total().signum()>0),"Cada item precisa totalizar ao menos um centavo.");
         BigDecimal gross=trade.items().stream().map(Item::total).reduce(BigDecimal.ZERO,BigDecimal::add);
         var amounts=SaleAmounts.calculate(gross,trade.discountAmount());
-        BigDecimal freight=orZero(trade.freightAmount());
-        var purchaseExpenses=Optional.ofNullable(trade.purchaseExpenses())
-            .orElseGet(() -> new PurchaseExpenses(null,null,null,null,null,null)).amounts();
-        BigDecimal otherExpenses=purchaseExpenses.values().stream().reduce(BigDecimal.ZERO,BigDecimal::add);
-        Rules.require(freight.signum()>=0 && freight.scale()<=2,"Informe o frete em reais e centavos.");
-        Rules.require(purchaseExpenses.values().stream().allMatch(value -> value.signum()>=0 && value.scale()<=2),
-            "Informe as despesas da compra em reais e centavos.");
-        Rules.require(!sale || (freight.signum()==0 && otherExpenses.signum()==0),"As despesas de compra estão disponíveis apenas em compras.");
-        BigDecimal total=amounts.net().add(freight).add(otherExpenses);
+        var fixedExpenses=trade.purchaseExpenses()==null ? Map.<String,BigDecimal>of()
+            : trade.purchaseExpenses().specifiedAmounts();
+        var rates=trade.purchaseExpenseRates()==null ? Map.<String,BigDecimal>of()
+            : trade.purchaseExpenseRates().specifiedAmounts();
+        Rules.require(fixedExpenses.get("freight")==null,"Use o campo de frete da compra para informar o valor fixo.");
+        BigDecimal purchasedKg=trade.items().stream().map(Item::quantity).reduce(BigDecimal.ZERO,BigDecimal::add);
+        var expenseParams=new HashMap<String,Object>();
+        BigDecimal expensesTotal=BigDecimal.ZERO;
+        for(String field : PURCHASE_EXPENSE_FIELDS) {
+            BigDecimal fixed=orZero(field.equals("freight") ? trade.freightAmount() : fixedExpenses.get(field));
+            BigDecimal rate=rates.get(field);
+            Rules.require(fixed.signum()>=0 && fixed.scale()<=2 && (rate==null || (rate.signum()>=0 && rate.scale()<=2)),
+                "Informe as despesas da compra em reais e centavos.");
+            Rules.require(rate==null || fixed.signum()==0,"Escolha valor fixo ou por kg para cada despesa.");
+            Rules.require(!sale || (rate==null && fixed.signum()==0),"As despesas de compra estão disponíveis apenas em compras.");
+            BigDecimal expense=rate==null ? fixed : Rules.money(purchasedKg.multiply(rate));
+            expenseParams.put(field,expense);
+            expenseParams.put(field+"Rate",rate);
+            expensesTotal=expensesTotal.add(expense);
+        }
+        BigDecimal total=amounts.net().add(expensesTotal);
         Rules.require(gross.precision()-gross.scale()<=12 && total.precision()-total.scale()<=12,"Total da operação acima do limite permitido.");
         var orderedItems=trade.items().stream().sorted(Comparator.comparingLong(Item::productId)).toList();
         var purchaseCosts=sale ? Map.<Long,BigDecimal>of() : allocatePurchaseCost(orderedItems,gross,total);
@@ -120,16 +143,13 @@ public class TradeService {
         Rules.require(paidAmount.compareTo(total)<=0,"O pagamento excede o total da operação.");
         return idempotency.run(key,sale?"SALE":"PURCHASE",trade,actor,() -> periods.requireOpenDay().flatMap(now -> {
             String table=sale?"sales":"purchases",party=sale?"customer_id":"supplier_id";
-            String cost=sale?",cost_total,gross_total,discount_amount":",discount_amount,freight_amount,broker_amount,comb_amount,ice_amount,driver_amount,invoice_amount,box_amount";
-            String costValue=sale?",0,:gross,:discount":",:discount,:freight,:broker,:comb,:ice,:driver,:invoice,:box";
+            String cost=sale?",cost_total,gross_total,discount_amount":",discount_amount,freight_amount,broker_amount,comb_amount,ice_amount,driver_amount,invoice_amount,box_amount,freight_per_kg,broker_per_kg,comb_per_kg,ice_per_kg,driver_per_kg,invoice_per_kg,box_per_kg";
+            String costValue=sale?",0,:gross,:discount":",:discount,:freight,:broker,:comb,:ice,:driver,:invoice,:box,:freightRate,:brokerRate,:combRate,:iceRate,:driverRate,:invoiceRate,:boxRate";
             var params=new HashMap<String,Object>(Map.of("total",total,"at",now,"actor",actor));
             params.put("party",trade.partyId());
             params.put("discount",amounts.discount());
             if(sale) params.put("gross",gross);
-            else {
-                params.put("freight",freight);
-                params.putAll(purchaseExpenses);
-            }
+            else params.putAll(expenseParams);
             Mono<Void> partner=trade.partyId()==null ? Mono.empty() : catalog.requireActivePartner(sale,trade.partyId());
             return partner.then(sql.insert("INSERT INTO "+table+"("+party+",total,occurred_at,created_by"+cost+") VALUES(:party,:total,:at,:actor"+costValue+")",params))
                 .flatMap(id -> Flux.fromIterable(orderedItems)

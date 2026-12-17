@@ -1,0 +1,8 @@
+ALTER TABLE purchases
+ ADD COLUMN freight_per_kg DECIMAL(14,2) NULL,
+ ADD COLUMN broker_per_kg DECIMAL(14,2) NULL,
+ ADD COLUMN comb_per_kg DECIMAL(14,2) NULL,
+ ADD COLUMN ice_per_kg DECIMAL(14,2) NULL,
+ ADD COLUMN driver_per_kg DECIMAL(14,2) NULL,
+ ADD COLUMN invoice_per_kg DECIMAL(14,2) NULL,
+ ADD COLUMN box_per_kg DECIMAL(14,2) NULL;

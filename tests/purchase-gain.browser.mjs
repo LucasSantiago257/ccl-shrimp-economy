@@ -51,10 +51,13 @@ try {
   await dialog.getByLabel('Desconto (R$)', { exact: true }).fill('50');
   await dialog.getByRole('button', { name: 'Despesas de Compra', exact: true }).click();
   await dialog.getByLabel('Quantidade (caixas)', { exact: true }).waitFor({ state: 'hidden' });
-  const expenses = [['Frete', '20'], ['Corretor', '3'], ['Comb.', '5'], ['Gelo', '7'], ['Motorista', '4'], ['Nota', '8'], ['Caixa', '6']];
+  const expenses = [['Frete', '20'], ['Corretor', '3'], ['Gelo', '7'], ['Motorista', '4'], ['Nota', '8'], ['Caixa', '6']];
   for (const [label, amount] of expenses) {
     await dialog.getByLabel(label + ' (R$)', { exact: true }).fill(amount);
   }
+  await dialog.getByLabel('Cálculo de Comb.', { exact: true }).selectOption('kg');
+  await dialog.getByLabel('Comb. (R$/kg)', { exact: true }).fill('0.50');
+  await dialog.getByText(/Total de Comb\./).waitFor();
   await dialog.getByRole('button', { name: 'Voltar para Compra', exact: true }).click();
   assert.equal(await dialog.getByLabel('Ganho (kg por caixa)').inputValue(), '2');
   assert.equal(await dialog.getByLabel('Desconto (R$)', { exact: true }).inputValue(), '50');
@@ -74,17 +77,17 @@ try {
   assert.equal(Number(boxed.gain_kg), 4);
   assert.equal(Number(boxed.total), 900);
   assert.equal(Number((await lot(boxedId)).quantity), 34);
-  assert.equal(Number((await lot(boxedId)).stock_value), 903);
+  assert.equal(Number((await lot(boxedId)).stock_value), 913);
   const listed = (await get('/api/v1/purchases')).items.find(row => row.id === boxedId);
   assert.equal(Number(listed.gross_total), 900);
-  assert.equal(Number(listed.total), 903);
+  assert.equal(Number(listed.total), 913);
   const boxedEdit = (await get('/api/v1/purchases/' + boxedId + '/edit')).document;
   assert.equal(Number(boxedEdit.discount_amount), 50);
   assert.equal(Number(boxedEdit.freight_amount), 20);
-  assert.equal(Number(boxedEdit.purchase_expenses_total), 53);
-  assert.deepEqual(['broker', 'comb', 'ice', 'driver', 'invoice', 'box'].map(key => Number(boxedEdit[key + '_amount'])), [3, 5, 7, 4, 8, 6]);
+  assert.equal(Number(boxedEdit.purchase_expenses_total), 63);
+  assert.deepEqual(['broker', 'comb', 'ice', 'driver', 'invoice', 'box'].map(key => Number(boxedEdit[key + '_amount'])), [3, 15, 7, 4, 8, 6]);
   const accounts = await get('/api/v1/titles?nature=PAYABLE&openOnly=true&q=' + boxedId);
-  assert.equal(Number(accounts.items.find(row => row.purchase_id === boxedId).outstanding), 903);
+  assert.equal(Number(accounts.items.find(row => row.purchase_id === boxedId).outstanding), 913);
 
   const line = { productId, quantity: '20', unitPrice: '30', gainPerBoxKg: '1', gainBoxWeightKg: '15' };
   const trade = { items: [line], paidAmount: '0', payInFull: false, method: 'PIX', dueDate: date };
@@ -100,7 +103,7 @@ try {
   assert.equal(await lot(kilosId), undefined);
   assert.equal(Number((await lot(updated)).quantity), 22.667);
   let { metrics } = await report();
-  assert.equal(cents(metrics.purchases) - cents(initial.purchases), 150300);
+  assert.equal(cents(metrics.purchases) - cents(initial.purchases), 151300);
   assert.equal(Number(metrics.purchased_kg) - Number(initial.purchased_kg), 50);
   await post('corrections/PURCHASE/' + boxedId, { reason: 'Verificar estorno do ganho' });
   assert.equal(await lot(boxedId), undefined);
@@ -116,6 +119,24 @@ try {
     { productId: second.id, quantity: '3', unitPrice: '30' },
   ] });
   assert.deepEqual((await items(split)).map(item => Number(item.acquisition_cost)), [60, 89.99]);
+  const mixedTrade = {...trade, freightAmount:'3', purchaseExpenseRates:{broker:'0.50',ice:'0.01'}, items:[
+    {productId,quantity:'15',boxCount:'1',boxWeightKg:'15',unitPrice:'1',gainPerBoxKg:'1'},
+    {productId:second.id,quantity:'5.5',unitPrice:'1'},
+  ]};
+  const {id:mixed}=await post('purchases',mixedTrade);
+  const mixedDoc=(await get('/api/v1/purchases/'+mixed+'/edit')).document;
+  assert.equal(Number(mixedDoc.total),33.96);
+  assert.equal(Number(mixedDoc.broker_per_kg),0.50);
+  assert.equal(Number(mixedDoc.broker_amount),10.25);
+  assert.equal(Number(mixedDoc.ice_amount),0.21);
+  const {id:mixedEdited}=await post('purchases/'+mixed+'/edit',{
+    reason:'Corrigir quantidade mantendo despesas por quilo',
+    trade:{...mixedTrade,items:[mixedTrade.items[0],{...mixedTrade.items[1],quantity:'7'}]},
+  });
+  const mixedEditedDoc=(await get('/api/v1/purchases/'+mixedEdited+'/edit')).document;
+  assert.equal(Number(mixedEditedDoc.broker_amount),11);
+  assert.equal(Number(mixedEditedDoc.ice_amount),0.22);
+  assert.equal(Number(mixedEditedDoc.freight_amount),3);
   const { id: free } = await post('purchases', { ...trade, discountAmount: '600', items: [line] });
   assert.equal(Number((await lot(free)).stock_value), 0);
   assert.equal(Number((await lot(free)).quantity), 21.333);
